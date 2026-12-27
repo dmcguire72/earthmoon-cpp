@@ -7,7 +7,8 @@ cbuffer C : register(b0) {
     float isHdr;
     float encodeSrgb;
     float lutSliceW;
-    float3 lutPad;
+    float deltaTime;
+    float2 lutPad;
 };
 Texture2D earthMap : register(t0);
 Texture2D moonMap : register(t1);
@@ -20,6 +21,8 @@ Texture2D bloomTex : register(t7);
 Texture2D skyMap : register(t8);
 Texture2D moonNormalMap : register(t9);
 Texture3D sunOpticalDepthLut : register(t10);
+Texture2D auroraMap : register(t11);
+Texture2D auroraPrevMap : register(t12);
 SamplerState smooth : register(s0);
 SamplerState lutSampler : register(s1);
 
@@ -63,6 +66,23 @@ static const float FLARE_GHOST_INTENSITY = 0.02;
 static const float FLARE_HALO_INTENSITY = 0.05;
 static const float FLARE_DISPERSAL = 0.20;
 static const float FLARE_HALO_WIDTH = 0.30;
+
+static const float3 GM_NORTH_BODY = float3(-0.151876, 0.987275, -0.047130);
+static const float AURORA_ALT_SCALE = 1.35;
+static const float AURORA_MIN_KM = 82.0;
+static const float AURORA_MAX_KM = 275.0;
+static const float AURORA_REF_KM = 110.0;
+static const float AURORA_MIN_ALT = (AURORA_MIN_KM * AURORA_ALT_SCALE) / WORLD_TO_KM;
+static const float AURORA_MAX_ALT = (AURORA_MAX_KM * AURORA_ALT_SCALE) / WORLD_TO_KM;
+static const float AURORA_REF_R = EARTH_EQ_RADIUS + (AURORA_REF_KM * AURORA_ALT_SCALE) / WORLD_TO_KM;
+static const float3 AURORA_MIN_RADII = GROUND_RADII + AURORA_MIN_ALT;
+static const float3 AURORA_MAX_RADII = GROUND_RADII + AURORA_MAX_ALT;
+static const float AURORA_MAX_COLAT = 55.0 * PI / 180.0;
+
+static const float3 AURORA_COL_5577 = float3(0.288, 1.000, 0.000);
+static const float3 AURORA_COL_6300 = float3(1.000, 0.000, 0.060);
+static const float3 AURORA_COL_N2_BORDER = float3(0.580, 0.030, 0.720);
+static const float3 AURORA_COL_SUNLIT = float3(0.180, 0.050, 1.000);
 
 struct V {
     float4 pos : SV_Position;
@@ -434,7 +454,284 @@ float miePhase(float cosine) {
            (1.0 + cosine * cosine) / pow(denominator, 1.5);
 }
 
-AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir) {
+void geomagneticFrame(float3 sunDir, out float3 mLocal, out float3 mltNoon, out float3 mltDusk) {
+    float s, c;
+    sincos(time * 0.3, s, c);
+    mLocal = normalize(float3(
+        GM_NORTH_BODY.x * c - GM_NORTH_BODY.z * s,
+        GM_NORTH_BODY.y,
+        GM_NORTH_BODY.z * c + GM_NORTH_BODY.x * s
+    ));
+    float3 sunLocal = normalize(toEarthLocal(sunDir));
+    float3 eqSun = sunLocal - mLocal * dot(sunLocal, mLocal);
+    float eqLen = length(eqSun);
+    mltNoon = (eqLen > 1e-5) ? (eqSun / eqLen) : normalize(cross(mLocal, float3(0.0, 0.0, 1.0)));
+    mltDusk = normalize(cross(mltNoon, mLocal));
+}
+
+float aurValueNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + float2(1.0, 0.0));
+    float c = hash21(i + float2(0.0, 1.0));
+    float d = hash21(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float aurFbm(float2 p) {
+    float sum = 0.0;
+    float amp = 0.5;
+    static const float2x2 rot = { 0.80, -0.60, 0.60, 0.80 };
+    [unroll] for (int i = 0; i < 4; ++i) {
+        sum += amp * aurValueNoise(p);
+        p = mul(rot, p) * 2.05 + float2(13.7, 29.3);
+        amp *= 0.5;
+    }
+    return sum;
+}
+
+float2 aurCurl(float2 p) {
+    const float eps = 0.06;
+    float n1 = aurFbm(p + float2(0.0, eps));
+    float n2 = aurFbm(p - float2(0.0, eps));
+    float n3 = aurFbm(p + float2(eps, 0.0));
+    float n4 = aurFbm(p - float2(eps, 0.0));
+    return float2((n1 - n2) / (2.0 * eps), -(n3 - n4) / (2.0 * eps));
+}
+
+float4 auroraFootprintPs(SkyV i) : SV_Target {
+    float hemi = (i.uv.x >= 0.5) ? 1.0 : 0.0;
+    float localU = (i.uv.x - hemi * 0.5) * 2.0;
+    float2 disk = float2(localU * 2.0 - 1.0, i.uv.y * 2.0 - 1.0);
+    float r = length(disk);
+    if (r >= 0.96) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float colat = r * AURORA_MAX_COLAT;
+    float mltAngle = atan2(disk.y, disk.x);
+    float nightWeight = 0.5 - 0.5 * cos(mltAngle);
+    float preMidnightWeight = 0.5 - 0.5 * cos(mltAngle - 0.45);
+    float postMidnightWeight = 0.5 - 0.5 * cos(mltAngle + 0.70);
+
+    float kp = 2.6 + 0.9 * sin(time * 0.07) + 0.4 * sin(time * 0.19 + 1.2);
+    float substormBurst = smoothstep(0.25, 0.95, 0.5 + 0.5 * sin(time * 0.13 + mltAngle * 0.5));
+
+    // Asymmetric Feldstein-Starkov auroral oval boundaries (poleward -> equatorward)
+    float poleColatDeg = 11.0 + 0.45 * kp + 5.0 * nightWeight;
+    float eqColatDeg = 14.5 + 1.25 * kp + 6.8 * nightWeight + 0.6 * sin(mltAngle * 2.0 - 0.6);
+    float midColat = 0.5 * (poleColatDeg + eqColatDeg) * (PI / 180.0);
+    float halfWidth = 0.5 * max(eqColatDeg - poleColatDeg, 2.5) * (PI / 180.0);
+
+    float hemiSeed = hemi * 17.3;
+    float2 warpBase = disk * 3.8 + float2(time * 0.06, -time * 0.04) + hemiSeed;
+    float2 curl1 = aurCurl(warpBase);
+    float2 curl2 = aurCurl(warpBase * 2.1 + curl1 * 1.1 + float2(-time * 0.11, time * 0.08));
+    float2 warpedDisk = disk + curl1 * 0.026 + curl2 * 0.013;
+
+    float warpedColat = length(warpedDisk) * AURORA_MAX_COLAT;
+    float warpedAngle = atan2(warpedDisk.y, warpedDisk.x);
+
+    float ovalSigned = (warpedColat - midColat) / max(halfWidth, 1e-4);
+    float arcWave1 = 0.24 * sin(warpedAngle * 5.0 - time * 0.35 + curl1.x * 3.5);
+    float arcWave2 = 0.18 * cos(warpedAngle * 9.0 + time * 0.28 + curl2.y * 4.0);
+    float arc1 = exp(-pow(max(0.0, (ovalSigned + 0.35 + arcWave1) * 5.8), 2.0));
+    float arc2 = exp(-pow((ovalSigned - 0.05 + arcWave2) * 4.6, 2.0)) * 0.85;
+    float arc3 = exp(-pow((ovalSigned - 0.48 - arcWave1 * 0.7) * 3.8, 2.0)) * 0.55;
+
+    float2 rayCoord = float2(warpedAngle * 42.0 + curl1.x * 8.0, warpedColat * 18.0 - time * 0.22);
+    float rayStriation = lerp(0.42, 1.35, smoothstep(0.25, 0.85, aurFbm(rayCoord)));
+    float curtainEnvelope = saturate(1.0 - smoothstep(0.65, 1.02, abs(ovalSigned)));
+    float discrete = (arc1 + arc2 + arc3) * curtainEnvelope * rayStriation;
+    discrete *= lerp(0.30, 1.35, 0.65 * preMidnightWeight + 0.35 * nightWeight);
+    discrete *= (0.75 + 0.65 * substormBurst * preMidnightWeight);
+    discrete = discrete / (1.0 + 0.30 * discrete);
+
+    float diffuse = exp(-pow(ovalSigned * 1.45, 2.0)) * (0.14 + 0.22 * postMidnightWeight);
+    float cusp = exp(-pow((colat - 15.0 * PI / 180.0) / (4.5 * PI / 180.0), 2.0))
+               * pow(saturate(cos(mltAngle)), 3.0) * 0.25;
+
+    float fluxInstant = (discrete + diffuse * 0.45) * smoothstep(0.95, 0.78, r);
+    float fluxRedTarget = (discrete * 0.65 + diffuse * 0.85 + cusp * 1.6) * smoothstep(0.95, 0.78, r);
+
+    float energyNorm = saturate(discrete * 0.95 + 0.20 * nightWeight - 0.35 * cusp);
+
+    float4 prev = auroraPrevMap.SampleLevel(lutSampler, i.uv, 0.0);
+    float2 texel = float2(1.0 / 1024.0, 1.0 / 512.0) * 2.0;
+    float prevRedBlur = 0.25 * (
+        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2( texel.x, 0.0)), 0.0).a +
+        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2(-texel.x, 0.0)), 0.0).a +
+        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2(0.0,  texel.y)), 0.0).a +
+        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2(0.0, -texel.y)), 0.0).a
+    );
+
+    float fluxGreen = fluxInstant;
+    float fluxRed = fluxRedTarget;
+    if (deltaTime > 0.0 && time > 0.1) {
+        float decayG = exp(-deltaTime / 0.70);
+        float decayR = exp(-deltaTime / 45.0);
+        fluxGreen = lerp(fluxInstant, prev.b, decayG);
+        fluxRed = lerp(fluxRedTarget, prevRedBlur, decayR);
+    }
+
+    return float4(fluxInstant, energyNorm, fluxGreen, fluxRed);
+}
+
+float4 sampleAuroraFootprint(float3 pLocal, float3 mLocal, float3 mltNoon, float3 mltDusk, float mip) {
+    float r = length(pLocal);
+    float3 dir = pLocal / max(r, 1e-6);
+    float sinLat = dot(dir, mLocal);
+    float hemi = (sinLat >= 0.0) ? 0.0 : 1.0;
+    float colat = acos(clamp(abs(sinLat), 0.0, 1.0));
+
+    float sinColatFoot = sin(colat) * sqrt(clamp(AURORA_REF_R / max(r, 1e-4), 0.55, 1.15));
+    float colatFoot = asin(clamp(sinColatFoot, 0.0, 1.0));
+    if (colatFoot >= AURORA_MAX_COLAT) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+
+    float2 eqProj = float2(dot(dir, mltNoon), dot(dir, mltDusk));
+    float eqLen = length(eqProj);
+    float2 disk = (eqLen > 1e-5) ? (eqProj / eqLen) * (colatFoot / AURORA_MAX_COLAT) : float2(0.0, 0.0);
+    float2 uv = float2((disk.x * 0.5 + 0.5 + hemi) * 0.5, disk.y * 0.5 + 0.5);
+    return auroraMap.SampleLevel(lutSampler, uv, mip);
+}
+
+float3 evaluateAuroraVolume(float3 pWorld, float3 sunDir, float3 mLocal, float3 mltNoon, float3 mltDusk) {
+    float3 pLocal = toEarthLocal(pWorld - PLANET_CENTER);
+    float4 fp = sampleAuroraFootprint(pLocal, mLocal, mltNoon, mltDusk, 0.0);
+    float maxFlux = max(fp.r, max(fp.b, fp.a));
+    if (maxFlux < 0.002) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float altWorld = ellipsoidAltitude(pLocal);
+    float altKm = (altWorld * WORLD_TO_KM) / AURORA_ALT_SCALE;
+    if (altKm < AURORA_MIN_KM || altKm > AURORA_MAX_KM) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float energy = fp.g;
+    float peakKm = lerp(132.0, 98.0, energy);
+    float dz = altKm - peakKm;
+    float scaleH = (dz < 0.0) ? 7.5 : lerp(28.0, 20.0, energy);
+    float depProfile = exp(-abs(dz) / scaleH) * smoothstep(AURORA_MIN_KM, AURORA_MIN_KM + 10.0, altKm);
+
+    float quench5577 = smoothstep(86.0, 102.0, altKm);
+    float w5577 = depProfile * quench5577 * fp.b;
+
+    float borderBand = exp(-pow((altKm - 94.0) / 7.0, 2.0)) * smoothstep(83.0, 89.0, altKm);
+    float wBorder = borderBand * fp.r * smoothstep(0.25, 0.85, energy) * 0.70;
+
+    float redPeakKm = lerp(225.0, 205.0, energy);
+    float redScale = (altKm < redPeakKm) ? 24.0 : 48.0;
+    float quench6300 = smoothstep(145.0, 202.0, altKm);
+    float w6300 = exp(-abs(altKm - redPeakKm) / redScale) * quench6300 * fp.a * lerp(0.55, 0.22, energy);
+
+    float3 sunLocal = normalize(toEarthLocal(sunDir));
+    float3 pDir = normalize(pLocal);
+    float twilightSide = saturate(0.25 - dot(pDir, sunLocal) * 3.5);
+    float sunlitCrown = 0.0;
+    if (altKm > 165.0 && twilightSide > 0.01) {
+        float gNear, gFar;
+        bool inShadow = rayEllipsoid(pWorld, sunDir, GROUND_RADII, gNear, gFar) && gNear > 0.0;
+        if (!inShadow) {
+            sunlitCrown = smoothstep(165.0, 225.0, altKm) * exp(-(altKm - 225.0) / 60.0)
+                        * twilightSide * fp.r * 0.35;
+        }
+    }
+
+    return AURORA_COL_5577 * w5577
+         + AURORA_COL_6300 * w6300
+         + AURORA_COL_N2_BORDER * wBorder
+         + AURORA_COL_SUNLIT * sunlitCrown;
+}
+
+float ignDither(float2 pixelPos) {
+    return frac(52.9829189 * frac(dot(pixelPos, float2(0.06711056, 0.00583715))));
+}
+
+float3 integrateAurora(float3 rayDir, float3 sunDir, bool hitsGround,
+                       float3 totalExtinction, float2 pixelPos) {
+    float3 mLocal, mltNoon, mltDusk;
+    geomagneticFrame(sunDir, mLocal, mltNoon, mltDusk);
+
+    float rMaxEq = EARTH_EQ_RADIUS + AURORA_MAX_ALT;
+    static const float CAP_COS = 0.6427876;
+    static const float CAP_SIN = 0.7660444;
+    float rCap = rMaxEq * CAP_SIN + 0.015;
+    float rCapSq = rCap * rCap;
+
+    float3 oL = toEarthLocal(-PLANET_CENTER);
+    float3 dL = toEarthLocal(rayDir);
+    float3 cN = mLocal * (rMaxEq * CAP_COS);
+    float3 cS = -cN;
+    float3 ocN = oL - cN;
+    float3 ocS = oL - cS;
+    float projN = dot(ocN, dL);
+    float projS = dot(ocS, dL);
+    float d2N = dot(ocN, ocN) - projN * projN;
+    float d2S = dot(ocS, ocS) - projS * projS;
+    if (d2N > rCapSq && d2S > rCapSq) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float aurOuterNear, aurOuterFar;
+    if (!rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, AURORA_MAX_RADII, aurOuterNear, aurOuterFar)) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float aurInnerNear, aurInnerFar;
+    bool hitsAurInner = rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, AURORA_MIN_RADII, aurInnerNear, aurInnerFar)
+                        && aurInnerNear > aurOuterNear;
+
+    float seg0Start = max(aurOuterNear, 0.0);
+    float seg0End = hitsAurInner ? aurInnerNear : aurOuterFar;
+    if (seg0End <= seg0Start) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float jitter = ignDither(pixelPos);
+    float3 farTrans = exp(-totalExtinction);
+    float3 accum = float3(0.0, 0.0, 0.0);
+    const float RADIANCE_SCALE = 0.000055 * (WORLD_TO_KM / AURORA_ALT_SCALE);
+
+    const int STEPS_0 = 18;
+    float dt0 = (seg0End - seg0Start) / STEPS_0;
+    [loop] for (int k = 0; k < STEPS_0; ++k) {
+        float u = ((float)k + jitter) / STEPS_0;
+        float t = seg0Start + (seg0End - seg0Start) * u;
+        float3 atten = hitsAurInner ? float3(1.0, 1.0, 1.0) : lerp(float3(1.0, 1.0, 1.0), farTrans, u);
+        accum += evaluateAuroraVolume(rayDir * t, sunDir, mLocal, mltNoon, mltDusk) * atten * dt0;
+    }
+
+    if (hitsAurInner && !hitsGround) {
+        float seg1Start = max(aurInnerFar, 0.0);
+        float seg1End = aurOuterFar;
+        if (seg1End > seg1Start) {
+            const int STEPS_1 = 12;
+            float dt1 = (seg1End - seg1Start) / STEPS_1;
+            [loop] for (int k = 0; k < STEPS_1; ++k) {
+                float t = seg1Start + (seg1End - seg1Start) * (((float)k + jitter) / STEPS_1);
+                accum += evaluateAuroraVolume(rayDir * t, sunDir, mLocal, mltNoon, mltDusk) * farTrans * dt1;
+            }
+        }
+    }
+
+    return accum * RADIANCE_SCALE;
+}
+
+float3 auroraSurfaceBounce(float3 surfacePosition, float3 sunDir) {
+    float3 mLocal, mltNoon, mltDusk;
+    geomagneticFrame(sunDir, mLocal, mltNoon, mltDusk);
+    float3 pLocal = toEarthLocal(surfacePosition - PLANET_CENTER);
+    float4 fp = sampleAuroraFootprint(pLocal, mLocal, mltNoon, mltDusk, 4.0);
+    return (AURORA_COL_5577 * fp.b + AURORA_COL_6300 * fp.a * 0.25) * 0.0025;
+}
+
+AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir, float2 pixelPos) {
     AtmosOut o;
     o.color = float4(0.0, 0.0, 0.0, 1.0);
     o.trans = float4(1.0, 1.0, 1.0, 1.0);
@@ -502,7 +799,8 @@ AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir) {
     float3 totalExtinction = betaR * opticalViewR + betaMExt * opticalViewM + betaO * opticalViewO;
     float3 transmittanceRgb = exp(-totalExtinction);
 
-    o.color = float4(integrated * (3.2 * 0.94), 1.0);
+    float3 auroraGlow = integrateAurora(rayDir, sunDir, hitsGround, totalExtinction, pixelPos);
+    o.color = float4(integrated * (3.2 * 0.94) + auroraGlow, 1.0);
     if (!hitsGround) {
         float grey = dot(transmittanceRgb, float3(0.2126, 0.7152, 0.0722));
         transmittanceRgb = lerp(float3(grey, grey, grey), transmittanceRgb, LIMB_TINT);
@@ -553,7 +851,7 @@ float solarDiskIrradiance(float surfaceCosine, float angularRadius) {
 
 AtmosOut atmosPs(V i) {
     float3 sun = normalize(float3(-1.0, 0.2, -0.2));
-    return atmosphereScattering(viewRayFromPixel(i.pos), sun);
+    return atmosphereScattering(viewRayFromPixel(i.pos), sun, i.pos.xy);
 }
 
 float3 earthShadowOnMoon(float3 moonPos, float3 sunDir) {
@@ -701,8 +999,13 @@ float4 ps(V i) : SV_Target {
     float cloudTwilight = exp(-max(-horizonCosine, 0.0) / 0.055) *
                           (1.0 - smoothstep(0.012, 0.075, horizonCosine));
     float3 cloudLight = 0.004 + 2.1 * cloudIrradiance * solarTransmittance + 0.05 * cloudTwilight;
+    float3 auroraBounce = (nightVisibility > 0.001)
+        ? auroraSurfaceBounce(surfacePosition, sun) * nightVisibility
+        : float3(0.0, 0.0, 0.0);
+    ground += auroraBounce * day * 0.45;
+
     float3 cloudColor = float3(0.91, 0.94, 1.0) * cloudLight;
-    cloudColor += nightSurface * 0.12;
+    cloudColor += nightSurface * 0.12 + auroraBounce * 0.35;
     return float4(lerp(ground, cloudColor, cover), 1.0);
 }
 

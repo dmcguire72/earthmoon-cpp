@@ -30,7 +30,7 @@ constexpr UINT kSphereVertices = 96 * 48 * 6;
 struct Constants {
     float time, width, height, exposure;
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
-    float lutSliceW, lutPad0, lutPad1, lutPad2;
+    float lutSliceW, deltaTime, lutPad1, lutPad2;
 };
 static_assert(sizeof(Constants) == 48);
 
@@ -93,14 +93,17 @@ struct Target {
 };
 
 Target MakeTarget(ID3D11Device* device, UINT w, UINT h,
-                  DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
+                  DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                  bool generateMips = false) {
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
-    td.MipLevels = td.ArraySize = 1;
+    td.MipLevels = generateMips ? 0 : 1;
+    td.ArraySize = 1;
     td.Format = format;
     td.SampleDesc.Count = 1;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    td.MiscFlags = generateMips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     ComPtr<ID3D11Texture2D> texture;
     Check(device->CreateTexture2D(&td, nullptr, &texture), "CreateRenderTexture");
     Target t;
@@ -157,15 +160,20 @@ private:
     ComPtr<ID3D11RenderTargetView> backRtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     Target scene, bloomA, bloomB;
+    Target auroraTargets[2];
+    UINT auroraWriteIndex = 0;
     ComPtr<ID3D11ShaderResourceView> sunLutSrv;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, skyVs;
-    ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, extractPs, blurHPs, blurVPs, toneMapPs;
+    ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, auroraFootprintPs;
+    ComPtr<ID3D11PixelShader> extractPs, blurHPs, blurVPs, toneMapPs;
     ComPtr<ID3D11BlendState> blend;
     ComPtr<ID3D11DepthStencilState> atmosDepth;
     ComPtr<ID3D11Buffer> cb;
     Constants constants{};
-    D3D11_VIEWPORT mainViewport{}, bloomViewport{};
+    D3D11_VIEWPORT mainViewport{}, bloomViewport{}, auroraViewport{};
+    float prevTime = 0.0f;
+    bool hasPrevFrame = false;
 };
 
 D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(window) {
@@ -278,9 +286,16 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
                                  config.rootDir / "assets" / "sky" / file, true);
     }
 
+    constexpr UINT kAuroraWidth = 1024, kAuroraHeight = 512;
     scene = MakeTarget(device.Get(), config.width, config.height);
     bloomA = MakeTarget(device.Get(), bloomWidth, bloomHeight);
     bloomB = MakeTarget(device.Get(), bloomWidth, bloomHeight);
+    const float zero[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 2; ++i) {
+        auroraTargets[i] = MakeTarget(device.Get(), kAuroraWidth, kAuroraHeight,
+                                      DXGI_FORMAT_R16G16B16A16_FLOAT, true);
+        context->ClearRenderTargetView(auroraTargets[i].rtv.Get(), zero);
+    }
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_ANISOTROPIC;
@@ -322,6 +337,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     extractPs = makePs("bloomExtractPs");
     blurHPs = makePs("bloomBlurHPs");
     blurVPs = makePs("bloomBlurVPs");
+    auroraFootprintPs = makePs("auroraFootprintPs");
     toneMapPs = makePs("toneMapPs");
     const auto sunLutPs = makePs("sunLutPs");
 
@@ -359,6 +375,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
 
     mainViewport = {0, 0, float(config.width), float(config.height), 0, 1};
     bloomViewport = {0, 0, float(bloomWidth), float(bloomHeight), 0, 1};
+    auroraViewport = {0, 0, float(kAuroraWidth), float(kAuroraHeight), 0, 1};
 
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetConstantBuffers(0, 1, cb.GetAddressOf());
@@ -415,9 +432,29 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
 
 void D3D11Renderer::Render(const FrameState& frame) {
     const float black[4] = {0, 0, 0, 1};
+    const float dt = hasPrevFrame ? std::max(0.0f, std::min(0.25f, frame.time - prevTime)) : 0.0f;
+    prevTime = frame.time;
+    hasPrevFrame = true;
     constants.time = frame.time;
     constants.exposure = frame.exposure;
+    constants.deltaTime = dt;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
+
+    Target& auroraCurr = auroraTargets[auroraWriteIndex];
+    Target& auroraPrev = auroraTargets[auroraWriteIndex ^ 1];
+    SetSrv(11, nullptr);
+    context->RSSetViewports(1, &auroraViewport);
+    context->VSSetShader(skyVs.Get(), nullptr, 0);
+    SetTarget(auroraCurr.rtv, nullptr);
+    SetSrv(12, auroraPrev.srv.Get());
+    Fullscreen(auroraFootprintPs);
+    SetSrv(12, nullptr);
+    {
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        context->OMSetRenderTargets(1, &nullRtv, nullptr);
+    }
+    context->GenerateMips(auroraCurr.srv.Get());
+    SetSrv(11, auroraCurr.srv.Get());
 
     context->RSSetViewports(1, &mainViewport);
     SetTarget(scene.rtv, dsv.Get());
@@ -438,6 +475,8 @@ void D3D11Renderer::Render(const FrameState& frame) {
     context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     context->OMSetDepthStencilState(nullptr, 0);
 
+    SetSrv(11, nullptr);
+    auroraWriteIndex ^= 1;
     context->RSSetViewports(1, &bloomViewport);
     context->VSSetShader(skyVs.Get(), nullptr, 0);
     SetTarget(bloomA.rtv, nullptr);
