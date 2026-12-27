@@ -30,7 +30,7 @@ constexpr UINT kSphereVertices = 96 * 48 * 6;
 struct Constants {
     float time, width, height, exposure;
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
-    float lutSliceW, deltaTime, lutPad1, lutPad2;
+    float lutSliceW, deltaTime, resetAurora, lutPad;
 };
 static_assert(sizeof(Constants) == 48);
 
@@ -432,12 +432,14 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
 
 void D3D11Renderer::Render(const FrameState& frame) {
     const float black[4] = {0, 0, 0, 1};
-    const float dt = hasPrevFrame ? std::max(0.0f, std::min(0.25f, frame.time - prevTime)) : 0.0f;
+    const bool firstFrame = !hasPrevFrame;
+    const float dt = hasPrevFrame ? std::max(0.0f, std::min(0.1f, frame.time - prevTime)) : 0.0f;
     prevTime = frame.time;
     hasPrevFrame = true;
     constants.time = frame.time;
     constants.exposure = frame.exposure;
     constants.deltaTime = dt;
+    constants.resetAurora = firstFrame ? 1.0f : 0.0f;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
 
     Target& auroraCurr = auroraTargets[auroraWriteIndex];

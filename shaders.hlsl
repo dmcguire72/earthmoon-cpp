@@ -8,7 +8,8 @@ cbuffer C : register(b0) {
     float encodeSrgb;
     float lutSliceW;
     float deltaTime;
-    float2 lutPad;
+    float resetAurora;
+    float lutPad;
 };
 Texture2D earthMap : register(t0);
 Texture2D moonMap : register(t1);
@@ -32,11 +33,18 @@ static const uint SLICES = 96, STACKS = 48;
 static const float BUMPINESS = 1.35;
 
 static const float WORLD_TO_KM = 4900.769;
-static const float ATMOS_THICKNESS = 3.0;   // 1 = true to life, higher = bolder glow
-static const float RAYLEIGH_SCALE_HEIGHT = 0.0016324 * ATMOS_THICKNESS;
-static const float MIE_SCALE_HEIGHT = 0.00024486 * ATMOS_THICKNESS;
+static const float ATMOS_THICKNESS = 1.0;   // 1 = physical, ~127 km shell
+static const float RAYLEIGH_SCALE_HEIGHT = 0.0016324 * ATMOS_THICKNESS; // 8.0 km
+static const float MIE_SCALE_HEIGHT = 0.00024486 * ATMOS_THICKNESS;     // 1.2 km
 
 static const float3 PLANET_CENTER = float3(0.0, 0.0, 5.0);
+static const float3 SUN_DIR = float3(-0.96225045, 0.19245009, -0.19245009);
+
+static const float3 BETA_R = float3(25.09, 59.46, 148.62);
+static const float BETA_M_SCA = 19.59;
+static const float BETA_M_EXT = 20.62;
+static const float3 BETA_O = float3(3.19, 9.22, 0.417);
+
 static const float EARTH_FLATTENING = 1.0 / 298.257223563;
 static const float EARTH_EQ_RADIUS = 6378.137 / WORLD_TO_KM;
 static const float EARTH_POLAR_RADIUS = EARTH_EQ_RADIUS * (1.0 - EARTH_FLATTENING);
@@ -62,13 +70,13 @@ static const float BLOOM_THRESHOLD = 1.1;
 static const float BLOOM_KNEE = 0.7;
 static const float BLOOM_INTENSITY = 0.31;
 
-static const float FLARE_GHOST_INTENSITY = 0.02;
-static const float FLARE_HALO_INTENSITY = 0.05;
+static const float FLARE_GHOST_INTENSITY = 0.032;
+static const float FLARE_HALO_INTENSITY = 0.009;
 static const float FLARE_DISPERSAL = 0.20;
 static const float FLARE_HALO_WIDTH = 0.30;
 
 static const float3 GM_NORTH_BODY = float3(-0.151876, 0.987275, -0.047130);
-static const float AURORA_ALT_SCALE = 1.35;
+static const float AURORA_ALT_SCALE = 1.0;
 static const float AURORA_MIN_KM = 82.0;
 static const float AURORA_MAX_KM = 275.0;
 static const float AURORA_REF_KM = 110.0;
@@ -205,7 +213,7 @@ V vs(uint id : SV_VertexID) {
         world = fromEarthLocal(geodeticSurfacePoint(lat, lon));
         n = fromEarthLocal(n);
     } else if (body == 2) {
-        world = fromEarthLocal(n * (ATMOS_RADII + 0.002));
+        world = fromEarthLocal(n * (max(ATMOS_RADII, AURORA_MAX_RADII) + 0.002));
         n = fromEarthLocal(n);
     } else {
         world = view(n * 0.35 + float3(sin(orbit), 0, -cos(orbit)) * 2.6);
@@ -519,7 +527,6 @@ float4 auroraFootprintPs(SkyV i) : SV_Target {
     float kp = 2.6 + 0.9 * sin(time * 0.07) + 0.4 * sin(time * 0.19 + 1.2);
     float substormBurst = smoothstep(0.25, 0.95, 0.5 + 0.5 * sin(time * 0.13 + mltAngle * 0.5));
 
-    // Asymmetric Feldstein-Starkov auroral oval boundaries (poleward -> equatorward)
     float poleColatDeg = 11.0 + 0.45 * kp + 5.0 * nightWeight;
     float eqColatDeg = 14.5 + 1.25 * kp + 6.8 * nightWeight + 0.6 * sin(mltAngle * 2.0 - 0.6);
     float midColat = 0.5 * (poleColatDeg + eqColatDeg) * (PI / 180.0);
@@ -558,22 +565,35 @@ float4 auroraFootprintPs(SkyV i) : SV_Target {
 
     float energyNorm = saturate(discrete * 0.95 + 0.20 * nightWeight - 0.35 * cusp);
 
+    uint texW = 1, texH = 1;
+    auroraPrevMap.GetDimensions(texW, texH);
+    float2 texel = 2.0 / max(float2((float)texW, (float)texH), 1.0);
+    float invW = 1.0 / max((float)texW, 1.0);
+    float minU = hemi * 0.5 + 0.5 * invW;
+    float maxU = (hemi + 1.0) * 0.5 - 0.5 * invW;
+    float2 uvR = float2(clamp(i.uv.x + texel.x, minU, maxU), i.uv.y);
+    float2 uvL = float2(clamp(i.uv.x - texel.x, minU, maxU), i.uv.y);
+    float2 uvU = float2(i.uv.x, saturate(i.uv.y + texel.y));
+    float2 uvD = float2(i.uv.x, saturate(i.uv.y - texel.y));
+
     float4 prev = auroraPrevMap.SampleLevel(lutSampler, i.uv, 0.0);
-    float2 texel = float2(1.0 / 1024.0, 1.0 / 512.0) * 2.0;
     float prevRedBlur = 0.25 * (
-        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2( texel.x, 0.0)), 0.0).a +
-        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2(-texel.x, 0.0)), 0.0).a +
-        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2(0.0,  texel.y)), 0.0).a +
-        auroraPrevMap.SampleLevel(lutSampler, saturate(i.uv + float2(0.0, -texel.y)), 0.0).a
+        auroraPrevMap.SampleLevel(lutSampler, uvR, 0.0).a +
+        auroraPrevMap.SampleLevel(lutSampler, uvL, 0.0).a +
+        auroraPrevMap.SampleLevel(lutSampler, uvU, 0.0).a +
+        auroraPrevMap.SampleLevel(lutSampler, uvD, 0.0).a
     );
 
     float fluxGreen = fluxInstant;
     float fluxRed = fluxRedTarget;
-    if (deltaTime > 0.0 && time > 0.1) {
-        float decayG = exp(-deltaTime / 0.70);
-        float decayR = exp(-deltaTime / 45.0);
+    if (resetAurora < 0.5 && deltaTime > 0.0) {
+        float dt = min(deltaTime, 0.1);
+        float prevRed = lerp(prev.a, prevRedBlur, saturate(dt * 60.0));
+
+        float decayG = exp(-dt / 0.7937);
+        float decayR = exp(-dt / 45.0);
         fluxGreen = lerp(fluxInstant, prev.b, decayG);
-        fluxRed = lerp(fluxRedTarget, prevRedBlur, decayR);
+        fluxRed = lerp(fluxRedTarget, prevRed, decayR);
     }
 
     return float4(fluxInstant, energyNorm, fluxGreen, fluxRed);
@@ -737,67 +757,68 @@ AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir, float2 pix
     o.trans = float4(1.0, 1.0, 1.0, 1.0);
 
     float3 rayDir = normalize(viewRayDirection);
-    float outerNear, outerFar;
-    if (!rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, ATMOS_RADII, outerNear, outerFar))
-        return o;
+    float outerNear = 0.0, outerFar = 0.0;
+    bool hitsAtmos = rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, ATMOS_RADII, outerNear, outerFar);
 
-    float groundNear, groundFar;
-    bool hitsGround = rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, GROUND_RADII, groundNear, groundFar) && groundNear > outerNear;
-    float rayEnd = hitsGround ? groundNear : outerFar;
-    float rayStart = max(outerNear, 0.0);
-    float rayLength = max(rayEnd - rayStart, 0.0);
-    if (rayLength <= 0.00001) return o;
-
-    const int VIEW_STEPS = 20;
-    float opticalViewR = 0.0;
-    float opticalViewM = 0.0;
-    float opticalViewO = 0.0;
+    bool hitsGround = false;
     float3 integrated = float3(0.0, 0.0, 0.0);
+    float3 totalExtinction = float3(0.0, 0.0, 0.0);
+    float3 transmittanceRgb = float3(1.0, 1.0, 1.0);
 
-    const float3 betaR = float3(28.44, 66.45, 162.21);
-    const float betaMSca = 19.59;
-    const float betaMExt = 41.15;
-    const float3 betaO = float3(3.19, 9.22, 0.417);
+    if (hitsAtmos) {
+        float groundNear, groundFar;
+        hitsGround = rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, GROUND_RADII, groundNear, groundFar) && groundNear > outerNear;
+        float rayEnd = hitsGround ? groundNear : outerFar;
+        float rayStart = max(outerNear, 0.0);
+        float rayLength = max(rayEnd - rayStart, 0.0);
 
-    float cosine = dot(rayDir, sunDir);
-    float phaseR = rayleighPhase(cosine);
-    float phaseM = miePhase(cosine);
+        if (rayLength > 0.00001) {
+            const int VIEW_STEPS = 20;
+            float opticalViewR = 0.0;
+            float opticalViewM = 0.0;
+            float opticalViewO = 0.0;
 
-    float3 planetCenter = PLANET_CENTER;
-    float closestViewT = hitsGround
-        ? rayEnd
-        : clamp(dot(planetCenter, rayDir), rayStart, rayEnd);
+            float cosine = dot(rayDir, sunDir);
+            float phaseR = rayleighPhase(cosine);
+            float phaseM = miePhase(cosine);
 
-    [loop] for (int k = 0; k < VIEW_STEPS; ++k) {
-        float u0 = (float)k / VIEW_STEPS;
-        float u1 = (float)(k + 1) / VIEW_STEPS;
-        float um = (u0 + u1) * 0.5;
-        float t0 = clusteredDistance(u0, rayStart, rayEnd, closestViewT);
-        float t1 = clusteredDistance(u1, rayStart, rayEnd, closestViewT);
-        float t = clusteredDistance(um, rayStart, rayEnd, closestViewT);
-        float sampleStep = max(t1 - t0, 0.0) / ATMOS_THICKNESS;
-        float3 samplePoint = rayDir * t;
-        float altitude = ellipsoidAltitude(toEarthLocal(samplePoint - PLANET_CENTER));
-        float densityR = rayleighDensity(altitude);
-        float densityM = mieDensity(altitude);
-        float densityO = ozoneDensity(altitude);
+            float3 planetCenter = PLANET_CENTER;
+            float closestViewT = hitsGround
+                ? rayEnd
+                : clamp(dot(planetCenter, rayDir), rayStart, rayEnd);
 
-        float3 sunDepth = sunOpticalDepth(samplePoint, sunDir);
-        float3 sunExtinction = betaR * sunDepth.x + betaMExt * sunDepth.y + betaO * sunDepth.z;
-        float3 sunTransmittance = exp(-sunExtinction);
+            [loop] for (int k = 0; k < VIEW_STEPS; ++k) {
+                float u0 = (float)k / VIEW_STEPS;
+                float u1 = (float)(k + 1) / VIEW_STEPS;
+                float um = (u0 + u1) * 0.5;
+                float t0 = clusteredDistance(u0, rayStart, rayEnd, closestViewT);
+                float t1 = clusteredDistance(u1, rayStart, rayEnd, closestViewT);
+                float t = clusteredDistance(um, rayStart, rayEnd, closestViewT);
+                float sampleStep = max(t1 - t0, 0.0) / ATMOS_THICKNESS;
+                float3 samplePoint = rayDir * t;
+                float altitude = ellipsoidAltitude(toEarthLocal(samplePoint - PLANET_CENTER));
+                float densityR = rayleighDensity(altitude);
+                float densityM = mieDensity(altitude);
+                float densityO = ozoneDensity(altitude);
 
-        float3 viewExtinction = betaR * opticalViewR + betaMExt * opticalViewM + betaO * opticalViewO;
-        float3 viewTransmittance = exp(-viewExtinction);
-        float3 scattering = betaR * (densityR * phaseR) + betaMSca * (densityM * phaseM);
-        integrated += viewTransmittance * sunTransmittance * scattering * sampleStep;
+                float3 sunDepth = sunOpticalDepth(samplePoint, sunDir);
+                float3 sunExtinction = BETA_R * sunDepth.x + BETA_M_EXT * sunDepth.y + BETA_O * sunDepth.z;
+                float3 sunTransmittance = exp(-sunExtinction);
 
-        opticalViewR += densityR * sampleStep;
-        opticalViewM += densityM * sampleStep;
-        opticalViewO += densityO * sampleStep;
+                float3 viewExtinction = BETA_R * opticalViewR + BETA_M_EXT * opticalViewM + BETA_O * opticalViewO;
+                float3 viewTransmittance = exp(-viewExtinction);
+                float3 scattering = BETA_R * (densityR * phaseR) + BETA_M_SCA * (densityM * phaseM);
+                integrated += viewTransmittance * sunTransmittance * scattering * sampleStep;
+
+                opticalViewR += densityR * sampleStep;
+                opticalViewM += densityM * sampleStep;
+                opticalViewO += densityO * sampleStep;
+            }
+
+            totalExtinction = BETA_R * opticalViewR + BETA_M_EXT * opticalViewM + BETA_O * opticalViewO;
+            transmittanceRgb = exp(-totalExtinction);
+        }
     }
-
-    float3 totalExtinction = betaR * opticalViewR + betaMExt * opticalViewM + betaO * opticalViewO;
-    float3 transmittanceRgb = exp(-totalExtinction);
 
     float3 auroraGlow = integrateAurora(rayDir, sunDir, hitsGround, totalExtinction, pixelPos);
     o.color = float4(integrated * (3.2 * 0.94) + auroraGlow, 1.0);
@@ -850,8 +871,7 @@ float solarDiskIrradiance(float surfaceCosine, float angularRadius) {
 }
 
 AtmosOut atmosPs(V i) {
-    float3 sun = normalize(float3(-1.0, 0.2, -0.2));
-    return atmosphereScattering(viewRayFromPixel(i.pos), sun, i.pos.xy);
+    return atmosphereScattering(viewRayFromPixel(i.pos), SUN_DIR, i.pos.xy);
 }
 
 float3 earthShadowOnMoon(float3 moonPos, float3 sunDir) {
@@ -896,10 +916,7 @@ float3 earthShadowOnMoon(float3 moonPos, float3 sunDir) {
     float3 tangentPosWorld = PLANET_CENTER + fromEarthLocal(pSurf + nSurf * alt);
     float3 limbDepth = 2.0 * sunOpticalDepth(tangentPosWorld, tangentDirWorld);
 
-    const float3 betaR = float3(28.44, 66.45, 162.21);
-    const float betaMExt = 41.15;
-    const float3 betaO = float3(3.19, 9.22, 0.417);
-    float3 limbTrans = exp(-(betaR * limbDepth.x + betaMExt * limbDepth.y + betaO * limbDepth.z));
+    float3 limbTrans = exp(-(BETA_R * limbDepth.x + BETA_M_EXT * limbDepth.y + BETA_O * limbDepth.z));
 
     float cloudClear = smoothstep(0.0, 6.0, hKm) * 0.85 + 0.15;
 
@@ -908,8 +925,20 @@ float3 earthShadowOnMoon(float3 moonPos, float3 sunDir) {
     return lerp(refractedLight, float3(1.0, 1.0, 1.0), directFrac);
 }
 
+float lunarLambertWeight(float phaseRad) {
+    static const float L[19] = {
+         0.946,  0.748,  0.616,  0.522,  0.435,  0.350,  0.266,  0.187,  0.118,  0.062,
+         0.018, -0.012, -0.027, -0.035, -0.036, -0.037, -0.031, -0.012, -0.010
+    };
+    float phaseDeg = clamp(phaseRad * (180.0 / PI), 0.0, 180.0);
+    float pos = phaseDeg * 0.1;
+    int idx = clamp((int)floor(pos), 0, 17);
+    float fracG = saturate(pos - (float)idx);
+    return lerp(L[idx], L[idx + 1], fracG);
+}
+
 float4 ps(V i) : SV_Target {
-    float3 sun = normalize(float3(-1.0, 0.2, -0.2));
+    float3 sun = SUN_DIR;
 
     float3 normal = normalize(i.normal);
     if (i.body == 1) {
@@ -927,8 +956,16 @@ float4 ps(V i) : SV_Target {
         float earthPhase = saturate(0.5 - 0.5 * dot(-toEarth, -sun));
         float earthshine = 0.06 * pow(earthPhase, 1.5) * saturate(dot(normal, toEarth) * 2.0);
 
+        float3 toCam = normalize(-i.worldPos);
+        float mu0 = saturate(dot(rough, sun));
+        float mu = saturate(dot(rough, toCam));
+        float phaseRad = acos(clamp(dot(sun, toCam), -1.0, 1.0));
+        float lw = lunarLambertWeight(phaseRad);
+        float lommelSeeliger = (2.0 * mu0) / max(mu0 + mu, 1e-4);
+        float moonBrdf = max(lerp(mu0, lommelSeeliger, lw), 0.0);
+
         float3 shadow = earthShadowOnMoon(i.worldPos, sun);
-        float moonDay = saturate(dot(rough, sun)) * saturate(dot(normal, sun) * 8.0);
+        float moonDay = moonBrdf * saturate(dot(normal, sun) * 8.0);
         return float4(rock * (0.002 + earthshine + shadow * moonDay * 2.2), 1.0);
     }
 
@@ -970,12 +1007,9 @@ float4 ps(V i) : SV_Target {
                 : normal;
         }
         float3 surfaceSunDepth = sunOpticalDepth(surfacePosition, sampleSunDir);
-        const float3 surfaceBetaR = float3(28.44, 66.45, 162.21);
-        const float surfaceBetaMExt = 41.15;
-        const float3 surfaceBetaO = float3(3.19, 9.22, 0.417);
-        solarTransmittance = exp(-(surfaceBetaR * surfaceSunDepth.x +
-                                   surfaceBetaMExt * surfaceSunDepth.y +
-                                   surfaceBetaO * surfaceSunDepth.z));
+        solarTransmittance = exp(-(BETA_R * surfaceSunDepth.x +
+                                   BETA_M_EXT * surfaceSunDepth.y +
+                                   BETA_O * surfaceSunDepth.z));
     }
     float3 daySurface = day * (0.0005 * sunVisibility + directIrradiance * horizonVisibility * 2.2) * solarTransmittance;
 
@@ -992,8 +1026,26 @@ float4 ps(V i) : SV_Target {
 
     float3 toCamera = normalize(-surfacePosition);
     float3 halfway = normalize(sun + toCamera);
-    float glint = pow(saturate(dot(bumped, halfway)), 72.0);
-    float3 shine = float3(1.0, 0.94, 0.82) * glint * water * sunVisibility * 10.0;
+
+    const float oceanWindMs = 0.5;
+    const float seawaterIor = 1.34;
+    float sigma2 = 0.003 + 0.00512 * oceanWindMs;
+
+    float NoH = max(dot(bumped, halfway), 1e-3);
+    float NoV = max(dot(bumped, toCamera), 0.05);
+    float VoH = saturate(dot(toCamera, halfway));
+
+    float cos2 = NoH * NoH;
+    float tan2 = (1.0 - cos2) / max(cos2, 1e-4);
+    float sinG2 = max(1.0 - VoH * VoH, 0.0);
+    float cosGq = sqrt(max(1.0 - sinG2 / (seawaterIor * seawaterIor), 0.0));
+
+    float rs = (VoH - seawaterIor * cosGq) / max(VoH + seawaterIor * cosGq, 1e-5);
+    float rp = (seawaterIor * VoH - cosGq) / max(seawaterIor * VoH + cosGq, 1e-5);
+
+    float fresnel = 0.5 * (rs * rs + rp * rp);
+    float glintRadiance = (fresnel * exp(-tan2 / sigma2)) / (4.0 * NoV * max(cos2 * cos2, 1e-4) * sigma2);
+    float3 shine = min(glintRadiance, 12.0) * 2.2 * solarTransmittance * water * sunVisibility;
     ground += shine;
 
     float cloudTwilight = exp(-max(-horizonCosine, 0.0) / 0.055) *
@@ -1090,12 +1142,12 @@ float3 sampleChromatic(float2 uv, float2 dir, float3 dist) {
 float3 computeLensFlare(float2 uv) {
     float2 flipped = 1.0 - uv;
     float2 ghostVec = (float2(0.5, 0.5) - flipped) * FLARE_DISPERSAL;
-    float2 haloVec = normalize(ghostVec + 1e-6) * FLARE_HALO_WIDTH;
+    float gvLen = length(ghostVec);
+    float2 dir = (gvLen > 1e-5) ? (ghostVec / gvLen) : float2(1.0, 0.0);
+    float2 haloVec = dir * FLARE_HALO_WIDTH;
 
     float3 distortion = float3(-0.008, 0.0, 0.008);
-    float2 dir = normalize(ghostVec + 1e-6);
-
-    float3 result = 0.0;
+    float3 ghosts = 0.0;
 
     [unroll] for (int i = 0; i < 4; ++i) {
         float2 offset = flipped + ghostVec * (float)i;
@@ -1103,7 +1155,7 @@ float3 computeLensFlare(float2 uv) {
                           (1.0 - smoothstep(float2(0.98, 0.98), float2(1.0, 1.0), offset));
         float weight = length(float2(0.5, 0.5) - offset) / 0.7071;
         weight = pow(saturate(1.0 - weight), 4.0) * edgeFade.x * edgeFade.y;
-        result += sampleChromatic(offset, dir, distortion) * weight;
+        ghosts += sampleChromatic(offset, dir, distortion) * weight;
     }
 
     float2 haloUv = flipped + haloVec;
@@ -1111,9 +1163,9 @@ float3 computeLensFlare(float2 uv) {
                       (1.0 - smoothstep(float2(0.98, 0.98), float2(1.0, 1.0), haloUv));
     float haloWeight = length(float2(0.5, 0.5) - haloUv) / 0.7071;
     haloWeight = pow(saturate(1.0 - haloWeight), 5.0) * haloEdge.x * haloEdge.y;
-    result += sampleChromatic(haloUv, dir, distortion) * haloWeight * FLARE_HALO_INTENSITY;
+    float3 halo = sampleChromatic(haloUv, dir, distortion) * haloWeight;
 
-    return result * FLARE_GHOST_INTENSITY;
+    return ghosts * FLARE_GHOST_INTENSITY + halo * FLARE_HALO_INTENSITY;
 }
 
 float4 toneMapPs(SkyV i) : SV_Target {
