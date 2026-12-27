@@ -91,12 +91,13 @@ struct Target {
     ComPtr<ID3D11ShaderResourceView> srv;
 };
 
-Target MakeTarget(ID3D11Device* device, UINT w, UINT h) {
+Target MakeTarget(ID3D11Device* device, UINT w, UINT h,
+                  DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT) {
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
     td.MipLevels = td.ArraySize = 1;
-    td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    td.Format = format;
     td.SampleDesc.Count = 1;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     ComPtr<ID3D11Texture2D> texture;
@@ -154,8 +155,8 @@ private:
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11RenderTargetView> backRtv;
     ComPtr<ID3D11DepthStencilView> dsv;
-    Target scene, bloomA, bloomB;
-    ComPtr<ID3D11SamplerState> sampler;
+    Target scene, bloomA, bloomB, sunLut;
+    ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, skyVs;
     ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, extractPs, blurHPs, blurVPs, toneMapPs;
     ComPtr<ID3D11BlendState> blend;
@@ -278,6 +279,9 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     scene = MakeTarget(device.Get(), config.width, config.height);
     bloomA = MakeTarget(device.Get(), bloomWidth, bloomHeight);
     bloomB = MakeTarget(device.Get(), bloomWidth, bloomHeight);
+    constexpr UINT kSunLutWidth = 256, kSunLutHeight = 64;
+    sunLut = MakeTarget(device.Get(), kSunLutWidth, kSunLutHeight,
+                        DXGI_FORMAT_R32G32B32A32_FLOAT);
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_ANISOTROPIC;
@@ -287,6 +291,12 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     samp.ComparisonFunc = D3D11_COMPARISON_NEVER;
     samp.MaxLOD = 1000.0f;
     Check(device->CreateSamplerState(&samp, &sampler), "CreateSamplerState");
+    D3D11_SAMPLER_DESC lutSamp{};
+    lutSamp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    lutSamp.AddressU = lutSamp.AddressV = lutSamp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    lutSamp.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    lutSamp.MaxLOD = 1000.0f;
+    Check(device->CreateSamplerState(&lutSamp, &lutSampler), "CreateLutSamplerState");
 
     const fs::path shaderFile = config.rootDir / "shaders.hlsl";
     auto makeVs = [&](const char* entry) {
@@ -314,6 +324,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     blurHPs = makePs("bloomBlurHPs");
     blurVPs = makePs("bloomBlurVPs");
     toneMapPs = makePs("toneMapPs");
+    const auto sunLutPs = makePs("sunLutPs");
 
     D3D11_BLEND_DESC bd{};
     auto& rt = bd.RenderTarget[0];
@@ -353,12 +364,24 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     context->VSSetConstantBuffers(0, 1, cb.GetAddressOf());
     context->PSSetConstantBuffers(0, 1, cb.GetAddressOf());
-    context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+    ID3D11SamplerState* samplers[2] = {sampler.Get(), lutSampler.Get()};
+    context->PSSetSamplers(0, 2, samplers);
     ID3D11ShaderResourceView* views[6];
     for (int i = 0; i < 6; ++i) views[i] = textures[i].Get();
     context->PSSetShaderResources(0, 6, views);
     context->PSSetShaderResources(8, 1, skyTexture.GetAddressOf());
     context->PSSetShaderResources(9, 1, moonNormalTexture.GetAddressOf());
+    {
+        D3D11_VIEWPORT lutViewport{0, 0, float(kSunLutWidth), float(kSunLutHeight), 0, 1};
+        context->RSSetViewports(1, &lutViewport);
+        context->VSSetShader(skyVs.Get(), nullptr, 0);
+        SetTarget(sunLut.rtv, nullptr);
+        Fullscreen(sunLutPs);
+        ID3D11RenderTargetView* nullRtv = nullptr;
+        context->OMSetRenderTargets(1, &nullRtv, nullptr);
+        sunLut.rtv.Reset();
+        context->PSSetShaderResources(10, 1, sunLut.srv.GetAddressOf());
+    }
 }
 
 void D3D11Renderer::Render(const FrameState& frame) {

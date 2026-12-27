@@ -17,7 +17,9 @@ Texture2D hdrScene : register(t6);
 Texture2D bloomTex : register(t7);
 Texture2D skyMap : register(t8);
 Texture2D moonNormalMap : register(t9);
+Texture2D sunOpticalDepthLut : register(t10);
 SamplerState smooth : register(s0);
+SamplerState lutSampler : register(s1);
 
 static const float PI = 3.14159265;
 static const uint SLICES = 96, STACKS = 48;
@@ -37,6 +39,10 @@ static const float EARTH_E2 = EARTH_FLATTENING * (2.0 - EARTH_FLATTENING);
 static const float ATMOS_HEIGHT = 0.026 * ATMOS_THICKNESS;
 static const float3 GROUND_RADII = float3(EARTH_EQ_RADIUS, EARTH_POLAR_RADIUS, EARTH_EQ_RADIUS);
 static const float3 ATMOS_RADII = GROUND_RADII + ATMOS_HEIGHT;
+
+static const float2 SUN_LUT_SIZE = float2(256.0, 64.0);
+static const float LUT_R_GROUND = EARTH_EQ_RADIUS;
+static const float LUT_R_TOP = LUT_R_GROUND + ATMOS_HEIGHT;
 
 static const float SKY_BRIGHTNESS = 1.0;
 // how strong the atmosphere colors things behind it: 0 = dims, 1 = physical.
@@ -265,6 +271,46 @@ float clusteredDistance(float u, float startT, float endT, float peakT) {
     return peakT + (endT - peakT) * v * v;
 }
 
+float4 sunLutPs(SkyV i) : SV_Target {
+    float lutH = sqrt(LUT_R_TOP * LUT_R_TOP - LUT_R_GROUND * LUT_R_GROUND);
+    float2 uv = (i.uv * SUN_LUT_SIZE - 0.5) / (SUN_LUT_SIZE - 1.0);
+    float u = saturate(uv.x);
+    float v = saturate(uv.y);
+
+    float rho = lutH * v;
+    float r = sqrt(rho * rho + LUT_R_GROUND * LUT_R_GROUND);
+    float dMin = LUT_R_TOP - r;
+    float dMax = rho + lutH;
+    float d = lerp(dMin, dMax, u);
+
+    float mu = (d < 1e-6) ? 1.0 : clamp((lutH * lutH - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0);
+
+    float3 pos = float3(0.0, r, 0.0);
+    float3 dir = float3(sqrt(max(1.0 - mu * mu, 0.0)), mu, 0.0);
+
+    const int BAKE_STEPS = 64;
+    float opticalR = 0.0;
+    float opticalM = 0.0;
+    float opticalO = 0.0;
+    float closestT = clamp(-r * mu, 0.0, d);
+
+    [loop] for (int j = 0; j < BAKE_STEPS; ++j) {
+        float u0 = (float)j / BAKE_STEPS;
+        float u1 = (float)(j + 1) / BAKE_STEPS;
+        float um = (u0 + u1) * 0.5;
+        float t0 = clusteredDistance(u0, 0.0, d, closestT);
+        float t1 = clusteredDistance(u1, 0.0, d, closestT);
+        float t = clusteredDistance(um, 0.0, d, closestT);
+        float sampleStep = max(t1 - t0, 0.0);
+        float alt = length(pos + dir * t) - LUT_R_GROUND;
+        opticalR += rayleighDensity(alt) * sampleStep;
+        opticalM += mieDensity(alt) * sampleStep;
+        opticalO += ozoneDensity(alt) * sampleStep;
+    }
+
+    return float4(float3(opticalR, opticalM, opticalO) / ATMOS_THICKNESS, 1.0);
+}
+
 float3 sunOpticalDepth(float3 samplePosition, float3 sunDir) {
     float groundNear, groundFar;
     bool groundHit = rayEllipsoid(samplePosition, sunDir, GROUND_RADII, groundNear, groundFar);
@@ -272,34 +318,30 @@ float3 sunOpticalDepth(float3 samplePosition, float3 sunDir) {
         return float3(1.0e4, 1.0e4, 1.0e4);
     }
 
-    float outerNear, outerFar;
-    if (!rayEllipsoid(samplePosition, sunDir, ATMOS_RADII, outerNear, outerFar))
+    float3 pLocal = toEarthLocal(samplePosition - PLANET_CENTER);
+    float q = length(pLocal / GROUND_RADII);
+    float3 pSurf = pLocal / max(q, 1e-6);
+    float3 nSurf = normalize(pSurf / (GROUND_RADII * GROUND_RADII));
+    float altitude = dot(pLocal - pSurf, nSurf);
+    if (altitude >= ATMOS_HEIGHT) {
         return float3(0.0, 0.0, 0.0);
-
-    float distanceToExit = max(outerFar, 0.0);
-    const int LIGHT_STEPS = 16;
-    float opticalR = 0.0;
-    float opticalM = 0.0;
-    float opticalO = 0.0;
-
-    float3 fromCenter = samplePosition - PLANET_CENTER;
-    float closestT = clamp(-dot(fromCenter, sunDir), 0.0, distanceToExit);
-    [loop] for (int j = 0; j < LIGHT_STEPS; ++j) {
-        float u0 = (float)j / LIGHT_STEPS;
-        float u1 = (float)(j + 1) / LIGHT_STEPS;
-        float um = (u0 + u1) * 0.5;
-        float t0 = clusteredDistance(u0, 0.0, distanceToExit, closestT);
-        float t1 = clusteredDistance(u1, 0.0, distanceToExit, closestT);
-        float t = clusteredDistance(um, 0.0, distanceToExit, closestT);
-        float sampleStep = max(t1 - t0, 0.0);
-        float3 lightSamplePosition = samplePosition + sunDir * t;
-        float altitude = ellipsoidAltitude(toEarthLocal(lightSamplePosition - PLANET_CENTER));
-        opticalR += rayleighDensity(altitude) * sampleStep;
-        opticalM += mieDensity(altitude) * sampleStep;
-        opticalO += ozoneDensity(altitude) * sampleStep;
     }
 
-    return float3(opticalR, opticalM, opticalO) / ATMOS_THICKNESS;
+    float lutH = sqrt(LUT_R_TOP * LUT_R_TOP - LUT_R_GROUND * LUT_R_GROUND);
+    float mu = dot(nSurf, normalize(toEarthLocal(sunDir)));
+
+    float r = LUT_R_GROUND + max(altitude, 0.0);
+    float rho = sqrt(max(r * r - LUT_R_GROUND * LUT_R_GROUND, 0.0));
+    float v = saturate(rho / lutH);
+
+    float disc = r * r * (mu * mu - 1.0) + LUT_R_TOP * LUT_R_TOP;
+    float d = max(-r * mu + sqrt(max(disc, 0.0)), 0.0);
+    float dMin = LUT_R_TOP - r;
+    float dMax = rho + lutH;
+    float u = saturate((d - dMin) / max(dMax - dMin, 1e-6));
+
+    float2 texUv = (float2(u, v) * (SUN_LUT_SIZE - 1.0) + 0.5) / SUN_LUT_SIZE;
+    return sunOpticalDepthLut.SampleLevel(lutSampler, texUv, 0.0).rgb;
 }
 
 float rayleighPhase(float cosine) {
