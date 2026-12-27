@@ -6,7 +6,7 @@ Some things are very realistic, some things have not been considered yet.
 
 ## Preview (sped up because upload limits)
 
-https://github.com/user-attachments/assets/ae702de3-d4fb-4779-bfcc-60d1113de4ec
+https://github.com/user-attachments/assets/3da984e7-d7d5-431a-816a-b7eefdcc4e98
 
 ## Performance
 
