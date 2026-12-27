@@ -23,7 +23,8 @@ NIGHT = EO + "imagerecords/144000/144898/BlackMarble_2016_3km.jpg"
 CLOUD_ITEM = "VE-IMG-2432"
 ELEVATION = EO + "bmng/topography/gebco_08_rev_elev_21600x10800.jpg"
 MOON_COLOR = SVS + "a004700/a004720/lroc_color_poles_{}.tif"
-MOON_HEIGHT = SVS + "a004700/a004720/ldem_16_uint.tif"
+MOON_HEIGHT = "https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_16.IMG"
+MOON_DEM_SHAPE = (2880, 5760)
 MILKY_WAY = SVS + "a004800/a004851/milkyway_2020_8k_gal.exr"
 
 def download(url: str, cache: Path) -> Path:
@@ -47,8 +48,7 @@ def download(url: str, cache: Path) -> Path:
     return path
 
 def download_clouds(cache: Path) -> Path:
-    listing = download(f"https://archive.org/metadata/{CLOUD_ITEM}",
-                       cache)
+    listing = download(f"https://archive.org/metadata/{CLOUD_ITEM}", cache)
     files = json.loads(listing.read_text(encoding="utf-8")).get("files", [])
     images = [f for f in files
               if "cloud" in f["name"].lower()
@@ -71,13 +71,11 @@ def resized(source: Path, size: tuple, mode: str) -> Image.Image:
         return image.convert(mode).resize(size, Image.LANCZOS)
 
 def night_lights(source: Path, size: tuple) -> Image.Image:
-
     rgb = np.asarray(resized(source, size, "RGB"), np.float32)
     mask = np.clip((rgb[..., 0] - 0.6 * rgb[..., 2] - 10.0) / 60.0, 0.0, 1.0)
     return Image.fromarray((rgb * mask[..., None] + 0.5).astype(np.uint8))
 
 def normal_map(height_m: np.ndarray, radius_m: float, exaggeration: float) -> Image.Image:
-
     rows, cols = height_m.shape
     lat = (0.5 - (np.arange(rows, dtype=np.float32) + 0.5) / rows) * np.pi
     step = np.float32(np.pi * radius_m / rows)
@@ -92,6 +90,27 @@ def normal_map(height_m: np.ndarray, radius_m: float, exaggeration: float) -> Im
 def height(source: Path, size: tuple) -> np.ndarray:
     with Image.open(source) as image:
         return np.asarray(image.convert("F").resize(size, Image.BILINEAR), np.float32)
+
+def moon_height(source: Path, size: tuple) -> np.ndarray:
+    rows, cols = MOON_DEM_SHAPE
+    expected_bytes = rows * cols * 2
+    actual_bytes = source.stat().st_size
+    if actual_bytes != expected_bytes:
+        head = source.read_bytes()[:16]
+        raise RuntimeError(
+            f"{source.name} is {actual_bytes} bytes, expected {expected_bytes} "
+            f"(header={head!r})"
+        )
+    raw = np.fromfile(source, dtype="<i2").reshape(rows, cols).astype(np.float32)
+    raw = np.roll(raw, cols // 2, axis=1)
+    if float(raw.max() - raw.min()) == 0.0:
+        raise RuntimeError(f"moon heightmap {source} is constant: {raw.flat[0]}")
+    out = np.asarray(Image.fromarray(raw).resize(size, Image.BILINEAR), np.float32)
+    if float(out.max() - out.min()) == 0.0:
+        raise RuntimeError(
+            f"moon heightmap collapsed during resize: raw={raw.min()}..{raw.max()}"
+        )
+    return out
 
 def fetch(root: Path, cache: Path, size: str) -> None:
     folder = root / size
@@ -129,9 +148,8 @@ def fetch(root: Path, cache: Path, size: str) -> None:
     build("moon", lambda: resized(
         download(MOON_COLOR.format("8k" if big else "2k"), cache), dims, "RGB"))
     build("moon_normal", lambda: normal_map(
-        height(download(MOON_HEIGHT, cache), dims) * 0.5,
+        moon_height(download(MOON_HEIGHT, cache), dims) * 0.5,
         1737400.0, 3.0 if big else 4.0))
-
 
 def fetch_sky(root: Path, cache: Path) -> None:
     path = root / "sky" / "milkyway.png"
@@ -155,7 +173,6 @@ def fetch_sky(root: Path, cache: Path) -> None:
 
     srgb += np.random.default_rng(0).random(srgb.shape, np.float32)
     save(Image.fromarray(np.clip(srgb, 0, 255).astype(np.uint8)), path)
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
