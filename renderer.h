@@ -25,3 +25,4 @@ public:
 };
 
 std::unique_ptr<Renderer> D3D11RendererFactory(void* nativeWindow, const RendererConfig& config);
+std::unique_ptr<Renderer> WebGPURendererFactory(void* nativeWindow, const RendererConfig& config);

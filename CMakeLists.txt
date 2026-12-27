@@ -4,15 +4,34 @@ project(earth LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(earth main.cpp renderer_d3d11.cpp)
-target_link_libraries(earth PRIVATE d3d11 d3dcompiler dxgi dxguid windowscodecs ole32 user32 gdi32)
-if(MINGW)
-  target_link_options(earth PRIVATE -municode -static)
-endif()
+if(EMSCRIPTEN)
+  include(FetchContent)
+  set(DAWN_TAG v20251002.162335)
+  FetchContent_Declare(emdawnwebgpu
+    URL https://github.com/google/dawn/releases/download/${DAWN_TAG}/emdawnwebgpu_pkg-${DAWN_TAG}.zip
+    URL_HASH SHA256=5c8c3f0d1f115ad476068dbd65a85347103717138bc686ae08de9f98fcc93d9a)
+  FetchContent_MakeAvailable(emdawnwebgpu)
+  set(PORT --use-port=${emdawnwebgpu_SOURCE_DIR}/emdawnwebgpu.port.py)
 
-add_custom_command(TARGET earth POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          ${CMAKE_CURRENT_SOURCE_DIR}/shaders.hlsl $<TARGET_FILE_DIR:earth>/shaders.hlsl)
+  add_executable(earth main_web.cpp renderer_webgpu.cpp)
+  set_target_properties(earth PROPERTIES SUFFIX ".html")
+  target_compile_options(earth PRIVATE ${PORT} -fexceptions)
+  target_link_options(earth PRIVATE ${PORT} -fexceptions
+    --shell-file=${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html
+    --embed-file=${CMAKE_CURRENT_SOURCE_DIR}/shaders.wgsl@/shaders.wgsl)
+  set_property(TARGET earth APPEND PROPERTY LINK_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html ${CMAKE_CURRENT_SOURCE_DIR}/shaders.wgsl)
+else()
+  add_executable(earth main.cpp renderer_d3d11.cpp)
+  target_link_libraries(earth PRIVATE d3d11 d3dcompiler dxgi dxguid windowscodecs ole32 user32 gdi32)
+  if(MINGW)
+    target_link_options(earth PRIVATE -municode -static)
+  endif()
+
+  add_custom_command(TARGET earth POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${CMAKE_CURRENT_SOURCE_DIR}/shaders.hlsl $<TARGET_FILE_DIR:earth>/shaders.hlsl)
+endif()
 
 option(EARTH_FETCH_8K "Also download the 8k textures" OFF)
 set(EARTH_SIZES 2k)
