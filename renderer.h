@@ -1,0 +1,27 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+struct RendererConfig {
+    std::uint32_t width = 1920, height = 1080;
+    std::filesystem::path rootDir;
+    std::string textureSet = "2k";
+    double paperWhite = 203.0;
+    double peakNits = 0.0;
+};
+
+struct FrameState {
+    float time = 0.0f;
+    float exposure = 1.0f;
+};
+
+class Renderer {
+public:
+    virtual ~Renderer() = default;
+    virtual void Render(const FrameState& frame) = 0;
+};
+
+std::unique_ptr<Renderer> D3D11RendererFactory(void* nativeWindow, const RendererConfig& config);

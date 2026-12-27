@@ -4,7 +4,7 @@ project(earth LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-add_executable(earth main.cpp)
+add_executable(earth main.cpp renderer_d3d11.cpp)
 target_link_libraries(earth PRIVATE d3d11 d3dcompiler dxgi dxguid windowscodecs ole32 user32 gdi32)
 if(MINGW)
   target_link_options(earth PRIVATE -municode -static)
