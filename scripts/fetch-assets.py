@@ -26,7 +26,6 @@ MOON_COLOR = SVS + "a004700/a004720/lroc_color_poles_{}.tif"
 MOON_HEIGHT = SVS + "a004700/a004720/ldem_16_uint.tif"
 MILKY_WAY = SVS + "a004800/a004851/milkyway_2020_8k_gal.exr"
 
-
 def download(url: str, cache: Path) -> Path:
     path = cache / url.rsplit("/", 1)[1]
     if path.exists():
@@ -47,7 +46,6 @@ def download(url: str, cache: Path) -> Path:
         partial.unlink(missing_ok=True)
     return path
 
-
 def download_clouds(cache: Path) -> Path:
     listing = download(f"https://archive.org/metadata/{CLOUD_ITEM}",
                        cache)
@@ -63,24 +61,23 @@ def download_clouds(cache: Path) -> Path:
     best = max(images, key=lambda f: int(f.get("size", 0)))["name"]
     return download(f"https://archive.org/download/{CLOUD_ITEM}/{quote(best)}", cache)
 
-
 def save(image: Image.Image, path: Path) -> None:
     partial = path.with_name(path.name + ".partial")
     image.save(partial, format="PNG")
     partial.replace(path)
 
-
 def resized(source: Path, size: tuple, mode: str) -> Image.Image:
     with Image.open(source) as image:
         return image.convert(mode).resize(size, Image.LANCZOS)
 
-
 def night_lights(source: Path, size: tuple) -> Image.Image:
+
     rgb = np.asarray(resized(source, size, "RGB"), np.float32)
     mask = np.clip((rgb[..., 0] - 0.6 * rgb[..., 2] - 10.0) / 60.0, 0.0, 1.0)
     return Image.fromarray((rgb * mask[..., None] + 0.5).astype(np.uint8))
 
 def normal_map(height_m: np.ndarray, radius_m: float, exaggeration: float) -> Image.Image:
+
     rows, cols = height_m.shape
     lat = (0.5 - (np.arange(rows, dtype=np.float32) + 0.5) / rows) * np.pi
     step = np.float32(np.pi * radius_m / rows)
@@ -119,7 +116,6 @@ def fetch(root: Path, cache: Path, size: str) -> None:
         return metres
 
     def water():
-
         rgb = np.asarray(day(), np.int16)
         mask = (elevation() == 0.0) & (rgb[..., 2] > rgb[..., 0])
         return Image.fromarray(mask.astype(np.uint8) * 255)
