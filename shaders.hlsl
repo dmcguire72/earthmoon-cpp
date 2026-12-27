@@ -68,6 +68,7 @@ struct V {
     float4 pos : SV_Position;
     float3 normal : NORMAL;
     float2 uv : TEXCOORD;
+    float3 worldPos : TEXCOORD1;
     nointerpolation uint body : BODY;   // 0 = Earth, 1 = Moon, 2 = atmosphere
 };
 
@@ -197,6 +198,7 @@ V vs(uint id : SV_VertexID) {
     o.pos = float4(world.x * SHADER_X_SCALE, world.y * 2, (world.z - 1) * 20.0 / 19.0, world.z);
     o.normal = n;
     o.uv = uv;
+    o.worldPos = world;
     o.body = body;
     return o;
 }
@@ -554,6 +556,60 @@ AtmosOut atmosPs(V i) {
     return atmosphereScattering(viewRayFromPixel(i.pos), sun);
 }
 
+float3 earthShadowOnMoon(float3 moonPos, float3 sunDir) {
+    float3 oL = toEarthLocal(moonPos - PLANET_CENTER);
+    float3 dL = toEarthLocal(sunDir);
+
+    float3 oS = oL / GROUND_RADII;
+    float3 dS = dL / GROUND_RADII;
+    float tClosest = -dot(oS, dS) / max(dot(dS, dS), 1e-12);
+
+    if (tClosest <= 0.0) {
+        return float3(1.0, 1.0, 1.0);
+    }
+
+    float3 pClosestS = oS + dS * tClosest;
+    float rNorm = length(pClosestS);
+
+    float3 nSphere = (rNorm > 1e-5) ? (pClosestS / rNorm) : float3(0.0, 1.0, 0.0);
+    float3 pSurf = nSphere * GROUND_RADII;
+    float3 nSurf = normalize(nSphere / GROUND_RADII);
+
+    float3 pClosestL = oL + dL * tClosest;
+    float altitude = (rNorm >= 0.85)
+        ? ellipsoidAltitude(pClosestL)
+        : (rNorm - 1.0) * length(pSurf);
+
+    const float PENUMBRA_HALF_ANGLE = 0.045;
+    float limbAngle = atan2(altitude, tClosest);
+    float directFrac = solarDiskVisibility(limbAngle, PENUMBRA_HALF_ANGLE);
+
+    if (directFrac >= 0.9999) {
+        return float3(1.0, 1.0, 1.0);
+    }
+
+    float umbraEdgeNorm = max(1.0 - (tClosest * PENUMBRA_HALF_ANGLE) / length(pSurf), 0.05);
+    float u = saturate(1.0 - rNorm / umbraEdgeNorm);
+
+    float hKm = -7.5 * log(0.02 + 0.80 * u);
+    float alt = hKm * (ATMOS_THICKNESS / WORLD_TO_KM);
+
+    float3 tangentDirWorld = fromEarthLocal(normalize(dL - nSurf * dot(nSurf, dL)));
+    float3 tangentPosWorld = PLANET_CENTER + fromEarthLocal(pSurf + nSurf * alt);
+    float3 limbDepth = 2.0 * sunOpticalDepth(tangentPosWorld, tangentDirWorld);
+
+    const float3 betaR = float3(28.44, 66.45, 162.21);
+    const float betaMExt = 41.15;
+    const float3 betaO = float3(3.19, 9.22, 0.417);
+    float3 limbTrans = exp(-(betaR * limbDepth.x + betaMExt * limbDepth.y + betaO * limbDepth.z));
+
+    float cloudClear = smoothstep(0.0, 6.0, hKm) * 0.85 + 0.15;
+
+    float3 refractedLight = limbTrans * cloudClear * 0.045;
+
+    return lerp(refractedLight, float3(1.0, 1.0, 1.0), directFrac);
+}
+
 float4 ps(V i) : SV_Target {
     float3 sun = normalize(float3(-1.0, 0.2, -0.2));
 
@@ -569,8 +625,13 @@ float4 ps(V i) : SV_Target {
         float2 relief = (moonNormalMap.Sample(smooth, i.uv).rg - 128.0 / 255.0) * 2.0;
         float3 rough = normalize(normal + relief.x * moonEast + relief.y * moonSouth);
 
+        float3 toEarth = normalize(PLANET_CENTER - i.worldPos);
+        float earthPhase = saturate(0.5 - 0.5 * dot(-toEarth, -sun));
+        float earthshine = 0.06 * pow(earthPhase, 1.5) * saturate(dot(normal, toEarth) * 2.0);
+
+        float3 shadow = earthShadowOnMoon(i.worldPos, sun);
         float moonDay = saturate(dot(rough, sun)) * saturate(dot(normal, sun) * 8.0);
-        return float4(rock * (0.08 + moonDay * 2.2), 1.0);
+        return float4(rock * (0.002 + earthshine + shadow * moonDay * 2.2), 1.0);
     }
 
     float3 east;
