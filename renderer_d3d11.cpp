@@ -30,8 +30,9 @@ constexpr UINT kSphereVertices = 96 * 48 * 6;
 struct Constants {
     float time, width, height, exposure;
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
+    float lutSliceW, lutPad0, lutPad1, lutPad2;
 };
-static_assert(sizeof(Constants) == 32);
+static_assert(sizeof(Constants) == 48);
 
 void Check(HRESULT hr, const std::string& what) {
     if (FAILED(hr)) {
@@ -155,7 +156,8 @@ private:
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11RenderTargetView> backRtv;
     ComPtr<ID3D11DepthStencilView> dsv;
-    Target scene, bloomA, bloomB, sunLut;
+    Target scene, bloomA, bloomB;
+    ComPtr<ID3D11ShaderResourceView> sunLutSrv;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, skyVs;
     ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, extractPs, blurHPs, blurVPs, toneMapPs;
@@ -279,9 +281,6 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     scene = MakeTarget(device.Get(), config.width, config.height);
     bloomA = MakeTarget(device.Get(), bloomWidth, bloomHeight);
     bloomB = MakeTarget(device.Get(), bloomWidth, bloomHeight);
-    constexpr UINT kSunLutWidth = 256, kSunLutHeight = 64;
-    sunLut = MakeTarget(device.Get(), kSunLutWidth, kSunLutHeight,
-                        DXGI_FORMAT_R32G32B32A32_FLOAT);
 
     D3D11_SAMPLER_DESC samp{};
     samp.Filter = D3D11_FILTER_ANISOTROPIC;
@@ -372,15 +371,45 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     context->PSSetShaderResources(8, 1, skyTexture.GetAddressOf());
     context->PSSetShaderResources(9, 1, moonNormalTexture.GetAddressOf());
     {
+        constexpr UINT kSunLutWidth = 512, kSunLutHeight = 128, kSunLutDepth = 8;
+        D3D11_TEXTURE3D_DESC td{};
+        td.Width = kSunLutWidth;
+        td.Height = kSunLutHeight;
+        td.Depth = kSunLutDepth;
+        td.MipLevels = 1;
+        td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture3D> lutTex;
+        Check(device->CreateTexture3D(&td, nullptr, &lutTex), "CreateSunLutTexture3D");
+        Check(device->CreateShaderResourceView(lutTex.Get(), nullptr, &sunLutSrv), "CreateSunLutSRV");
+
         D3D11_VIEWPORT lutViewport{0, 0, float(kSunLutWidth), float(kSunLutHeight), 0, 1};
         context->RSSetViewports(1, &lutViewport);
         context->VSSetShader(skyVs.Get(), nullptr, 0);
-        SetTarget(sunLut.rtv, nullptr);
-        Fullscreen(sunLutPs);
+
+        for (UINT z = 0; z < kSunLutDepth; ++z) {
+            D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
+            rtvDesc.Format = td.Format;
+            rtvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE3D;
+            rtvDesc.Texture3D.MipSlice = 0;
+            rtvDesc.Texture3D.FirstWSlice = z;
+            rtvDesc.Texture3D.WSize = 1;
+            ComPtr<ID3D11RenderTargetView> sliceRtv;
+            Check(device->CreateRenderTargetView(lutTex.Get(), &rtvDesc, &sliceRtv),
+                  "CreateSunLutSliceRTV");
+
+            constants.lutSliceW = (kSunLutDepth > 1)
+                ? static_cast<float>(z) / static_cast<float>(kSunLutDepth - 1)
+                : 0.5f;
+            context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
+            SetTarget(sliceRtv, nullptr);
+            Fullscreen(sunLutPs);
+        }
+
         ID3D11RenderTargetView* nullRtv = nullptr;
         context->OMSetRenderTargets(1, &nullRtv, nullptr);
-        sunLut.rtv.Reset();
-        context->PSSetShaderResources(10, 1, sunLut.srv.GetAddressOf());
+        context->PSSetShaderResources(10, 1, sunLutSrv.GetAddressOf());
     }
 }
 

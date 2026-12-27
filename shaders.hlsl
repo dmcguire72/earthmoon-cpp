@@ -6,6 +6,8 @@ cbuffer C : register(b0) {
     float scRgbScale;
     float isHdr;
     float encodeSrgb;
+    float lutSliceW;
+    float3 lutPad;
 };
 Texture2D earthMap : register(t0);
 Texture2D moonMap : register(t1);
@@ -17,7 +19,7 @@ Texture2D hdrScene : register(t6);
 Texture2D bloomTex : register(t7);
 Texture2D skyMap : register(t8);
 Texture2D moonNormalMap : register(t9);
-Texture2D sunOpticalDepthLut : register(t10);
+Texture3D sunOpticalDepthLut : register(t10);
 SamplerState smooth : register(s0);
 SamplerState lutSampler : register(s1);
 
@@ -40,9 +42,9 @@ static const float ATMOS_HEIGHT = 0.026 * ATMOS_THICKNESS;
 static const float3 GROUND_RADII = float3(EARTH_EQ_RADIUS, EARTH_POLAR_RADIUS, EARTH_EQ_RADIUS);
 static const float3 ATMOS_RADII = GROUND_RADII + ATMOS_HEIGHT;
 
-static const float2 SUN_LUT_SIZE = float2(256.0, 64.0);
-static const float LUT_R_GROUND = EARTH_EQ_RADIUS;
-static const float LUT_R_TOP = LUT_R_GROUND + ATMOS_HEIGHT;
+static const float3 SUN_LUT_SIZE = float3(512.0, 128.0, 8.0);
+static const float LUT_RC_MIN = (EARTH_POLAR_RADIUS * EARTH_POLAR_RADIUS) / EARTH_EQ_RADIUS;
+static const float LUT_RC_MAX = (EARTH_EQ_RADIUS * EARTH_EQ_RADIUS) / EARTH_POLAR_RADIUS;
 
 static const float SKY_BRIGHTNESS = 1.0;
 // how strong the atmosphere colors things behind it: 0 = dims, 1 = physical.
@@ -109,12 +111,55 @@ float3 geodeticSurfacePoint(float lat, float lon) {
     return float3(cyl * sinLon, primeVertical * (1.0 - EARTH_E2) * sinLat, -cyl * cosLon);
 }
 
-float ellipsoidAltitude(float3 pLocal) {
+void ellipsoidSurfaceFrame(float3 pLocal, out float3 pSurf, out float3 nSurf, out float altitude) {
     float q = length(pLocal / GROUND_RADII);
-    if (q < 1e-6) return -EARTH_POLAR_RADIUS;
-    float3 pSurf = pLocal / q;
-    float3 nSurf = normalize(pSurf / (GROUND_RADII * GROUND_RADII));
-    return dot(pLocal - pSurf, nSurf);
+    if (q < 1e-6) {
+        pSurf = float3(0.0, EARTH_POLAR_RADIUS, 0.0);
+        nSurf = float3(0.0, 1.0, 0.0);
+        altitude = -EARTH_POLAR_RADIUS;
+        return;
+    }
+
+    float3 r2 = GROUND_RADII * GROUND_RADII;
+    float3 invR2 = 1.0 / r2;
+    float3 p0 = pLocal / q;
+    float3 grad0 = p0 * invR2;
+    float3 n0 = normalize(grad0);
+    float lambda = dot(pLocal - p0, n0) / length(grad0);
+
+    float minLambda = -0.5 * EARTH_POLAR_RADIUS * EARTH_POLAR_RADIUS;
+    [unroll] for (int iter = 0; iter < 2; ++iter) {
+        lambda = max(lambda, minLambda);
+        float3 denom = r2 + lambda;
+        float3 s = (pLocal * GROUND_RADII) / denom;
+        float g = dot(s, s) - 1.0;
+        float dg = -2.0 * dot(s * s, 1.0 / denom);
+        lambda -= g / min(dg, -1e-12);
+    }
+
+    lambda = max(lambda, minLambda);
+    pSurf = (pLocal * r2) / (r2 + lambda);
+    nSurf = normalize(pSurf * invR2);
+    altitude = dot(pLocal - pSurf, nSurf);
+}
+
+float ellipsoidAltitude(float3 pLocal) {
+    float3 pSurf, nSurf;
+    float altitude;
+    ellipsoidSurfaceFrame(pLocal, pSurf, nSurf, altitude);
+    return altitude;
+}
+
+float ellipsoidCurvatureRadius(float3 pSurf, float3 nSurf, float3 dLocal) {
+    float3 tang = dLocal - nSurf * dot(nSurf, dLocal);
+    float tangLen = length(tang);
+    if (tangLen <= 1e-5) {
+        return EARTH_EQ_RADIUS;
+    }
+    float3 tDir = tang / tangLen;
+    float3 invR2 = 1.0 / (GROUND_RADII * GROUND_RADII);
+    return clamp(length(pSurf * invR2) / max(dot(tDir, tDir * invR2), 1e-12),
+                 LUT_RC_MIN, LUT_RC_MAX);
 }
 
 V vs(uint id : SV_VertexID) {
@@ -272,14 +317,17 @@ float clusteredDistance(float u, float startT, float endT, float peakT) {
 }
 
 float4 sunLutPs(SkyV i) : SV_Target {
-    float lutH = sqrt(LUT_R_TOP * LUT_R_TOP - LUT_R_GROUND * LUT_R_GROUND);
-    float2 uv = (i.uv * SUN_LUT_SIZE - 0.5) / (SUN_LUT_SIZE - 1.0);
+    float rc = lerp(LUT_RC_MIN, LUT_RC_MAX, saturate(lutSliceW));
+    float rTop = rc + ATMOS_HEIGHT;
+    float lutH = sqrt((rTop - rc) * (rTop + rc));
+
+    float2 uv = (i.uv * SUN_LUT_SIZE.xy - 0.5) / (SUN_LUT_SIZE.xy - 1.0);
     float u = saturate(uv.x);
     float v = saturate(uv.y);
 
     float rho = lutH * v;
-    float r = sqrt(rho * rho + LUT_R_GROUND * LUT_R_GROUND);
-    float dMin = LUT_R_TOP - r;
+    float r = sqrt(rho * rho + rc * rc);
+    float dMin = rTop - r;
     float dMax = rho + lutH;
     float d = lerp(dMin, dMax, u);
 
@@ -288,7 +336,7 @@ float4 sunLutPs(SkyV i) : SV_Target {
     float3 pos = float3(0.0, r, 0.0);
     float3 dir = float3(sqrt(max(1.0 - mu * mu, 0.0)), mu, 0.0);
 
-    const int BAKE_STEPS = 64;
+    const int BAKE_STEPS = 128;
     float opticalR = 0.0;
     float opticalM = 0.0;
     float opticalO = 0.0;
@@ -302,7 +350,8 @@ float4 sunLutPs(SkyV i) : SV_Target {
         float t1 = clusteredDistance(u1, 0.0, d, closestT);
         float t = clusteredDistance(um, 0.0, d, closestT);
         float sampleStep = max(t1 - t0, 0.0);
-        float alt = length(pos + dir * t) - LUT_R_GROUND;
+        float len = length(pos + dir * t);
+        float alt = (rho * rho + t * (t + 2.0 * r * mu)) / max(len + rc, 1e-6);
         opticalR += rayleighDensity(alt) * sampleStep;
         opticalM += mieDensity(alt) * sampleStep;
         opticalO += ozoneDensity(alt) * sampleStep;
@@ -319,28 +368,55 @@ float3 sunOpticalDepth(float3 samplePosition, float3 sunDir) {
     }
 
     float3 pLocal = toEarthLocal(samplePosition - PLANET_CENTER);
-    float q = length(pLocal / GROUND_RADII);
-    float3 pSurf = pLocal / max(q, 1e-6);
-    float3 nSurf = normalize(pSurf / (GROUND_RADII * GROUND_RADII));
-    float altitude = dot(pLocal - pSurf, nSurf);
+    float3 pSurf, nSurf;
+    float altitude;
+    ellipsoidSurfaceFrame(pLocal, pSurf, nSurf, altitude);
     if (altitude >= ATMOS_HEIGHT) {
         return float3(0.0, 0.0, 0.0);
     }
 
-    float lutH = sqrt(LUT_R_TOP * LUT_R_TOP - LUT_R_GROUND * LUT_R_GROUND);
-    float mu = dot(nSurf, normalize(toEarthLocal(sunDir)));
+    float3 dLocal = normalize(toEarthLocal(sunDir));
+    float mu = clamp(dot(nSurf, dLocal), -1.0, 1.0);
+    float h0 = max(altitude, 0.0);
 
-    float r = LUT_R_GROUND + max(altitude, 0.0);
-    float rho = sqrt(max(r * r - LUT_R_GROUND * LUT_R_GROUND, 0.0));
+    float rc;
+    float muEff = mu;
+    if (mu < 0.0) {
+        float3 pS = pLocal / GROUND_RADII;
+        float3 dS = dLocal / GROUND_RADII;
+        float tClosest = max(-dot(pS, dS) / max(dot(dS, dS), 1e-12), 0.0);
+        float3 pClosest = pLocal + dLocal * tClosest;
+
+        float3 pSurfC, nSurfC;
+        float hMin;
+        ellipsoidSurfaceFrame(pClosest, pSurfC, nSurfC, hMin);
+        hMin = clamp(hMin, 0.0, h0);
+
+        rc = ellipsoidCurvatureRadius(pSurfC, nSurfC, dLocal);
+        float r = rc + h0;
+        muEff = -sqrt(max((h0 - hMin) * (2.0 * rc + h0 + hMin), 0.0)) / max(r, 1e-6);
+    } else {
+        rc = ellipsoidCurvatureRadius(pSurf, nSurf, dLocal);
+    }
+
+    float rTop = rc + ATMOS_HEIGHT;
+    float lutH = sqrt((rTop - rc) * (rTop + rc));
+    float r = rc + h0;
+    float rho = sqrt(max(h0 * (2.0 * rc + h0), 0.0));
     float v = saturate(rho / lutH);
 
-    float disc = r * r * (mu * mu - 1.0) + LUT_R_TOP * LUT_R_TOP;
-    float d = max(-r * mu + sqrt(max(disc, 0.0)), 0.0);
-    float dMin = LUT_R_TOP - r;
+    float topDiff = max((rTop - r) * (rTop + r), 0.0);
+    float disc = r * r * muEff * muEff + topDiff;
+    float d = (muEff >= 0.0)
+        ? (topDiff / max(r * muEff + sqrt(disc), 1e-6))
+        : max(-r * muEff + sqrt(disc), 0.0);
+
+    float dMin = rTop - r;
     float dMax = rho + lutH;
     float u = saturate((d - dMin) / max(dMax - dMin, 1e-6));
+    float w = saturate((rc - LUT_RC_MIN) / (LUT_RC_MAX - LUT_RC_MIN));
 
-    float2 texUv = (float2(u, v) * (SUN_LUT_SIZE - 1.0) + 0.5) / SUN_LUT_SIZE;
+    float3 texUv = (float3(u, v, w) * (SUN_LUT_SIZE - 1.0) + 0.5) / SUN_LUT_SIZE;
     return sunOpticalDepthLut.SampleLevel(lutSampler, texUv, 0.0).rgb;
 }
 
