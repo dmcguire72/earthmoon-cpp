@@ -39,11 +39,19 @@ if(EARTH_FETCH_8K)
   list(APPEND EARTH_SIZES 8k)
 endif()
 
+set(ASSET_ARGS
+  --out ${CMAKE_CURRENT_SOURCE_DIR}/assets 
+  --sizes ${EARTH_SIZES}
+)
+
+if(EMSCRIPTEN)
+  list(APPEND ASSET_ARGS --web)
+endif()
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 add_custom_target(assets ALL
-  COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fetch-assets.py
-          --out ${CMAKE_CURRENT_SOURCE_DIR}/assets --sizes ${EARTH_SIZES}
+  COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/scripts/fetch-assets.py ${ASSET_ARGS}
   COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
           ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:earth>/assets
   USES_TERMINAL

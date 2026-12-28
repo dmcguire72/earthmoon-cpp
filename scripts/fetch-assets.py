@@ -63,7 +63,7 @@ def download_clouds(cache: Path) -> Path:
 
 def save(image: Image.Image, path: Path) -> None:
     partial = path.with_name(path.name + ".partial")
-    image.save(partial, format="PNG")
+    image.save(partial, format=path.suffix.lstrip(".").upper())
     partial.replace(path)
 
 def resized(source: Path, size: tuple, mode: str) -> Image.Image:
@@ -151,13 +151,14 @@ def fetch(root: Path, cache: Path, size: str) -> None:
         moon_height(download(MOON_HEIGHT, cache), dims) * 0.5,
         1737400.0, 3.0 if big else 4.0))
 
-def fetch_sky(root: Path, cache: Path) -> None:
-    path = root / "sky" / "milkyway.png"
+def fetch_sky(root: Path, cache: Path, web: bool = False) -> None:
+    extension = "webp" if web else "png"
+    path = root / "sky" / f"milkyway.{extension}"
     if path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     source = download(MILKY_WAY, cache)
-    print("converting Milky Way to PNG ...", flush=True)
+    print(f"converting Milky Way to {extension.upper()} ...", flush=True)
     with OpenEXR.File(str(source)) as exr:
         channels = exr.channels()
         if "RGB" in channels:
@@ -178,11 +179,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path(__file__).parent / "assets")
     parser.add_argument("--sizes", nargs="+", choices=("2k", "8k"), default=["2k"])
+    parser.add_argument("--web", action="store_true")
     args = parser.parse_args()
     cache = args.out.resolve().parent / "asset-cache"
     cache.mkdir(parents=True, exist_ok=True)
     try:
-        fetch_sky(args.out, cache)
+        fetch_sky(args.out, cache, web=args.web)
         for size in args.sizes:
             fetch(args.out, cache, size)
     except OSError as error:
