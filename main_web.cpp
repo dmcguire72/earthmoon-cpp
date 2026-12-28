@@ -17,6 +17,9 @@ EM_JS_DEPS(earth_main, "$UTF8ToString");
 EM_JS(int, QueryIs8k, (), {
     return new URLSearchParams(location.search).get("res") === "8k";
 });
+EM_JS(int, QueryNoSatelliteView, (), {
+    return new URLSearchParams(location.search).has("no-satellite-view");
+});
 EM_JS(double, QueryNumber, (const char* name, double fallback), {
     const text = new URLSearchParams(location.search).get(UTF8ToString(name));
     return text === null ? fallback : Number(text);
@@ -115,6 +118,7 @@ int main() {
     config.textureSet = QueryIs8k() ? "8k" : "2k";
     config.paperWhite = QueryNumber("paperWhite", 203.0);
     config.peakNits = QueryNumber("peakNits", 0.0);
+    config.satelliteView = !QueryNoSatelliteView();
     if (!(config.paperWhite > 0.0)) return Fail("paperWhite must be greater than zero."), 1;
     if (!(config.peakNits >= 0.0)) return Fail("peakNits cannot be negative."), 1;
     window.hdr = DisplayIsHdr();

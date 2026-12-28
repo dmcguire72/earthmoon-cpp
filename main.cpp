@@ -25,6 +25,7 @@ struct Options {
     bool highRes = false;
     double paperWhite = 203.0;
     double peakNits = 0.0;
+    bool satelliteView = true;
 };
 
 Options ParseArgs(int argc, wchar_t** argv) {
@@ -41,10 +42,11 @@ Options ParseArgs(int argc, wchar_t** argv) {
             return v;
         };
         if (a == L"--high-res" || a == L"-HighRes") o.highRes = true;
+        else if (a == L"--no-satellite-view") o.satelliteView = false;
         else if (a == L"--paper-white" || a == L"-PaperWhite") o.paperWhite = number("--paper-white");
         else if (a == L"--peak-nits" || a == L"-PeakNits") o.peakNits = number("--peak-nits");
         else throw std::runtime_error(
-            "unknown argument. usage: earth [--high-res] [--paper-white <nits>] [--peak-nits <nits>]");
+            "unknown argument. usage: earth [--high-res] [--no-satellite-view] [--paper-white <nits>] [--peak-nits <nits>]");
     }
     if (!(o.paperWhite > 0.0)) throw std::runtime_error("--paper-white must be greater than zero.");
     if (!(o.peakNits >= 0.0)) throw std::runtime_error("--peak-nits cannot be negative.");
@@ -117,6 +119,7 @@ void Run(const Options& options) {
     config.textureSet = options.highRes ? "8k" : "2k";
     config.paperWhite = options.paperWhite;
     config.peakNits = options.peakNits;
+    config.satelliteView = options.satelliteView;
     std::printf("using %s textures.\n", config.textureSet.c_str());
 
     const std::unique_ptr<Renderer> renderer = D3D11RendererFactory(window.hwnd, config);

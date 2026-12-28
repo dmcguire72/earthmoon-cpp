@@ -11,6 +11,7 @@ struct RendererConfig {
     std::string textureSet = "2k";
     double paperWhite = 203.0;
     double peakNits = 0.0;
+    bool satelliteView = true; // GOES-19 emulation
 };
 
 struct FrameState {

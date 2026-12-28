@@ -30,7 +30,7 @@ constexpr UINT kSphereVertices = 96 * 48 * 6;
 struct Constants {
     float time, width, height, exposure;
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
-    float lutSliceW, deltaTime, resetAurora, lutPad;
+    float lutSliceW, deltaTime, resetAurora, satelliteView;
 };
 static_assert(sizeof(Constants) == 48);
 
@@ -160,6 +160,9 @@ private:
     ComPtr<ID3D11RenderTargetView> backRtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     Target scene, bloomA, bloomB;
+    ComPtr<ID3D11Texture2D> sceneSamples;
+    ComPtr<ID3D11Resource> sceneResolved;
+    ComPtr<ID3D11RenderTargetView> sceneSamplesRtv;
     Target auroraTargets[2];
     UINT auroraWriteIndex = 0;
     ComPtr<ID3D11ShaderResourceView> sunLutSrv;
@@ -248,7 +251,11 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     dd.Height = config.height;
     dd.MipLevels = dd.ArraySize = 1;
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-    dd.SampleDesc.Count = 1;
+
+    UINT quality = 0;
+    const UINT samples = SUCCEEDED(device->CheckMultisampleQualityLevels(
+        DXGI_FORMAT_R16G16B16A16_FLOAT, 4, &quality)) && quality > 0 ? 4u : 1u;
+    dd.SampleDesc.Count = samples;
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     ComPtr<ID3D11Texture2D> depth;
     Check(device->CreateTexture2D(&dd, nullptr, &depth), "CreateDepthTexture");
@@ -288,6 +295,19 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
 
     constexpr UINT kAuroraWidth = 1024, kAuroraHeight = 512;
     scene = MakeTarget(device.Get(), config.width, config.height);
+    scene.rtv->GetResource(&sceneResolved);
+    {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = config.width;
+        td.Height = config.height;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.SampleDesc.Count = samples;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET;
+        Check(device->CreateTexture2D(&td, nullptr, &sceneSamples), "CreateSceneSamples");
+        Check(device->CreateRenderTargetView(sceneSamples.Get(), nullptr, &sceneSamplesRtv),
+              "CreateSceneSamplesRTV");
+    }
     bloomA = MakeTarget(device.Get(), bloomWidth, bloomHeight);
     bloomB = MakeTarget(device.Get(), bloomWidth, bloomHeight);
     const float zero[4] = {0, 0, 0, 0};
@@ -366,6 +386,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     constants.width = static_cast<float>(config.width);
     constants.height = static_cast<float>(config.height);
     constants.exposure = 1.0f;
+    constants.satelliteView = config.satelliteView ? 1.0f : 0.0f;
     constants.hdrPeakRatio = hdrActive
         ? static_cast<float>(std::max(1.01654, effectiveMax / std::max(paperWhite, 80.0)))
         : static_cast<float>(1.0 / 0.983729);
@@ -459,8 +480,8 @@ void D3D11Renderer::Render(const FrameState& frame) {
     SetSrv(11, auroraCurr.srv.Get());
 
     context->RSSetViewports(1, &mainViewport);
-    SetTarget(scene.rtv, dsv.Get());
-    context->ClearRenderTargetView(scene.rtv.Get(), black);
+    SetTarget(sceneSamplesRtv, dsv.Get());
+    context->ClearRenderTargetView(sceneSamplesRtv.Get(), black);
     context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 
     context->VSSetShader(skyVs.Get(), nullptr, 0);
@@ -479,23 +500,28 @@ void D3D11Renderer::Render(const FrameState& frame) {
 
     SetSrv(11, nullptr);
     auroraWriteIndex ^= 1;
-    context->RSSetViewports(1, &bloomViewport);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->ResolveSubresource(sceneResolved.Get(), 0, sceneSamples.Get(), 0,
+                                DXGI_FORMAT_R16G16B16A16_FLOAT);
     context->VSSetShader(skyVs.Get(), nullptr, 0);
-    SetTarget(bloomA.rtv, nullptr);
-    SetSrv(6, scene.srv.Get());
-    Fullscreen(extractPs);
-    SetSrv(6, nullptr);
-
-    for (int pass = 0; pass < 2; ++pass) {
-        SetTarget(bloomB.rtv, nullptr);
-        SetSrv(7, bloomA.srv.Get());
-        Fullscreen(blurHPs);
-        SetSrv(7, nullptr);
-
+    if (constants.satelliteView > 0.5f) {
+        context->RSSetViewports(1, &bloomViewport);
         SetTarget(bloomA.rtv, nullptr);
-        SetSrv(7, bloomB.srv.Get());
-        Fullscreen(blurVPs);
-        SetSrv(7, nullptr);
+        SetSrv(6, scene.srv.Get());
+        Fullscreen(extractPs);
+        SetSrv(6, nullptr);
+
+        for (int pass = 0; pass < 2; ++pass) {
+            SetTarget(bloomB.rtv, nullptr);
+            SetSrv(7, bloomA.srv.Get());
+            Fullscreen(blurHPs);
+            SetSrv(7, nullptr);
+
+            SetTarget(bloomA.rtv, nullptr);
+            SetSrv(7, bloomB.srv.Get());
+            Fullscreen(blurVPs);
+            SetSrv(7, nullptr);
+        }
     }
 
     context->RSSetViewports(1, &mainViewport);

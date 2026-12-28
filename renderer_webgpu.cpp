@@ -34,12 +34,13 @@ constexpr wgpu::TextureFormat kDepthFormat = wgpu::TextureFormat::Depth24Plus;
 struct Constants {
     float time, width, height, exposure;
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
-    float lutSliceW, deltaTime, resetAurora, lutPad;
+    float lutSliceW, deltaTime, resetAurora, satelliteView;
 };
 static_assert(sizeof(Constants) == 48);
 
 constexpr uint32_t kAuroraWidth = 1024, kAuroraHeight = 512;
 constexpr uint32_t kAuroraMips = 5;
+constexpr uint32_t kSceneSamples = 4;
 constexpr uint32_t kSunLutWidth = 512, kSunLutHeight = 128, kSunLutDepth = 8;
 
 constexpr const char* kDualSourceEntry = R"(
@@ -80,7 +81,7 @@ public:
 
 private:
     wgpu::TextureView MakeTexture(uint32_t w, uint32_t h, wgpu::TextureFormat format,
-                                  wgpu::TextureUsage usage);
+                                  wgpu::TextureUsage usage, uint32_t samples = 1);
     wgpu::TextureView LoadTexture(int slot, bool srgb);
 
     struct MipPass { wgpu::RenderPipeline pipeline; wgpu::BindGroup group; wgpu::TextureView target; };
@@ -90,7 +91,8 @@ private:
     wgpu::RenderPipeline MakePipeline(const wgpu::PipelineLayout& layout, const char* vertex,
                                       const char* fragment, wgpu::TextureFormat format,
                                       const wgpu::DepthStencilState* depth = nullptr,
-                                      const wgpu::BlendState* blend = nullptr);
+                                      const wgpu::BlendState* blend = nullptr,
+                                      uint32_t samples = 1);
     void Fullscreen(const wgpu::CommandEncoder& encoder, const wgpu::TextureView& target,
                     const wgpu::RenderPipeline& pipeline, const wgpu::BindGroup& group,
                     uint32_t slice = wgpu::kDepthSliceUndefined);
@@ -101,7 +103,7 @@ private:
     wgpu::ShaderModule shader;
     wgpu::Buffer cb;
     wgpu::Sampler sampler, mipSampler;
-    wgpu::TextureView scene, depth, bloomA, bloomB;
+    wgpu::TextureView scene, sceneSamples, depth, bloomA, bloomB;
     wgpu::RenderPipeline skyPipeline, spherePipeline, atmosPipeline;
     wgpu::RenderPipeline extractPipeline, blurHPipeline, blurVPipeline, toneMapPipeline;
     wgpu::BindGroup extractGroup, blurHGroup, blurVGroup, toneMapGroup;
@@ -119,9 +121,10 @@ private:
 };
 
 wgpu::TextureView WebGPURenderer::MakeTexture(uint32_t w, uint32_t h, wgpu::TextureFormat format,
-                                              wgpu::TextureUsage usage) {
+                                              wgpu::TextureUsage usage, uint32_t samples) {
     wgpu::TextureDescriptor desc;
     desc.size = {w, h, 1};
+    desc.sampleCount = samples;
     desc.format = format;
     desc.usage = usage;
     return device.CreateTexture(&desc).CreateView();
@@ -224,7 +227,7 @@ wgpu::TextureView WebGPURenderer::LoadTexture(int slot, bool srgb) {
 wgpu::RenderPipeline WebGPURenderer::MakePipeline(
     const wgpu::PipelineLayout& layout, const char* vertex, const char* fragment,
     wgpu::TextureFormat format, const wgpu::DepthStencilState* depthState,
-    const wgpu::BlendState* blend) {
+    const wgpu::BlendState* blend, uint32_t samples) {
     wgpu::ColorTargetState target;
     target.format = format;
     target.blend = blend;
@@ -249,6 +252,7 @@ wgpu::RenderPipeline WebGPURenderer::MakePipeline(
     desc.primitive.frontFace = wgpu::FrontFace::CW;
     desc.primitive.cullMode = wgpu::CullMode::Back;
     desc.depthStencil = depthState;
+    desc.multisample.count = samples;
     desc.fragment = &fs;
     return device.CreateRenderPipeline(&desc);
 }
@@ -281,7 +285,10 @@ WebGPURenderer::WebGPURenderer(const WebGPUWindow& window, const RendererConfig&
     using Usage = wgpu::TextureUsage;
     const Usage targetUsage = Usage::RenderAttachment | Usage::TextureBinding;
     scene = MakeTexture(config.width, config.height, kHdrFormat, targetUsage);
-    depth = MakeTexture(config.width, config.height, kDepthFormat, Usage::RenderAttachment);
+    sceneSamples = MakeTexture(config.width, config.height, kHdrFormat, Usage::RenderAttachment,
+                               kSceneSamples);
+    depth = MakeTexture(config.width, config.height, kDepthFormat, Usage::RenderAttachment,
+                        kSceneSamples);
     bloomA = MakeTexture(config.width / 4, config.height / 4, kHdrFormat, targetUsage);
     bloomB = MakeTexture(config.width / 4, config.height / 4, kHdrFormat, targetUsage);
 
@@ -424,10 +431,12 @@ WebGPURenderer::WebGPURenderer(const WebGPUWindow& window, const RendererConfig&
     blend.alpha.dstFactor = wgpu::BlendFactor::Zero;
 
     footprintPipeline = MakePipeline(footprintLayout, "skyVs", "auroraFootprintPs", kHdrFormat);
-    skyPipeline = MakePipeline(sceneLayout, "skyVs", "skyPs", kHdrFormat, &ignore);
-    spherePipeline = MakePipeline(sceneLayout, "vs", "ps", kHdrFormat, &opaque);
+    skyPipeline = MakePipeline(sceneLayout, "skyVs", "skyPs", kHdrFormat, &ignore, nullptr,
+                               kSceneSamples);
+    spherePipeline = MakePipeline(sceneLayout, "vs", "ps", kHdrFormat, &opaque, nullptr,
+                                  kSceneSamples);
     atmosPipeline = MakePipeline(sceneLayout, "vs", dualSource ? "atmosDualPs" : "atmosPs",
-                                 kHdrFormat, &readOnly, &blend);
+                                 kHdrFormat, &readOnly, &blend, kSceneSamples);
     extractPipeline = MakePipeline(postLayout, "skyVs", "bloomExtractPs", kHdrFormat);
     blurHPipeline = MakePipeline(postLayout, "skyVs", "bloomBlurHPs", kHdrFormat);
     blurVPipeline = MakePipeline(postLayout, "skyVs", "bloomBlurVPs", kHdrFormat);
@@ -437,6 +446,7 @@ WebGPURenderer::WebGPURenderer(const WebGPUWindow& window, const RendererConfig&
     constants.width = static_cast<float>(config.width);
     constants.height = static_cast<float>(config.height);
     constants.exposure = 1.0f;
+    constants.satelliteView = config.satelliteView ? 1.0f : 0.0f;
 
     constants.hdrPeakRatio = window.hdr
         ? static_cast<float>(std::max(1.01654, peakNits / std::max(config.paperWhite, 80.0)))
@@ -516,9 +526,10 @@ void WebGPURenderer::Render(const FrameState& frame) {
     EncodeMips(encoder, auroraMips[auroraWrite]);
 
     wgpu::RenderPassColorAttachment color;
-    color.view = scene;
+    color.view = sceneSamples;
+    color.resolveTarget = scene;
     color.loadOp = wgpu::LoadOp::Clear;
-    color.storeOp = wgpu::StoreOp::Store;
+    color.storeOp = wgpu::StoreOp::Discard;
     color.clearValue = {0, 0, 0, 1};
     wgpu::RenderPassDepthStencilAttachment z;
     z.view = depth;
@@ -540,10 +551,12 @@ void WebGPURenderer::Render(const FrameState& frame) {
     pass.Draw(kSphereVertices * 3);
     pass.End();
 
-    Fullscreen(encoder, bloomA, extractPipeline, extractGroup);
-    for (int i = 0; i < 2; ++i) {
-        Fullscreen(encoder, bloomB, blurHPipeline, blurHGroup);
-        Fullscreen(encoder, bloomA, blurVPipeline, blurVGroup);
+    if (constants.satelliteView > 0.5f) {
+        Fullscreen(encoder, bloomA, extractPipeline, extractGroup);
+        for (int i = 0; i < 2; ++i) {
+            Fullscreen(encoder, bloomB, blurHPipeline, blurHGroup);
+            Fullscreen(encoder, bloomA, blurVPipeline, blurVGroup);
+        }
     }
     Fullscreen(encoder, back.texture.CreateView(), toneMapPipeline, toneMapGroup);
 

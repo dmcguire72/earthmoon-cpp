@@ -10,7 +10,7 @@ struct Constants {
     lutSliceW: f32,
     deltaTime: f32,
     resetAurora: f32,
-    lutPad: f32,
+    satelliteView: f32,
 }
 
 @group(0) @binding(0) var<uniform> C: Constants;
@@ -40,6 +40,9 @@ const STACKS = 48u;
 const BUMPINESS = 1.35;
 
 const WORLD_TO_KM = 4900.769;
+const MOON_RADIUS = 1737.4 / WORLD_TO_KM; // IAU mean radius
+const SUN_E_OVER_PI = 2.2;
+
 const ATMOS_THICKNESS = 1.0;   // 1 = physical, ~127 km shell
 const RAYLEIGH_SCALE_HEIGHT = 0.0016324 * ATMOS_THICKNESS; // 8.0 km
 const MIE_SCALE_HEIGHT = 0.00024486 * ATMOS_THICKNESS;     // 1.2 km
@@ -93,14 +96,12 @@ const SKY_YAW = 0.45;    // puts the galactic core left of Earth
 const SKY_PITCH = 0.0;
 const SKY_ROLL = -0.35;
 
-const BLOOM_THRESHOLD = 1.1;
-const BLOOM_KNEE = 0.7;
-const BLOOM_INTENSITY = 0.31;
 
-const FLARE_GHOST_INTENSITY = 0.032;
-const FLARE_HALO_INTENSITY = 0.009;
-const FLARE_DISPERSAL = 0.20;
-const FLARE_HALO_WIDTH = 0.30;
+const ABI_PSF_X = vec3f(0.0923, 0.0896, 0.0872);
+const ABI_PSF_Y = vec3f(0.0751, 0.0721, 0.0695);
+const ABI_SCATTER = vec3f(0.0093, 0.0125, 0.0172);
+const ABI_NOISE_FLOOR = vec3f(8.46e-7, 2.12e-7, 1.84e-7);
+const ABI_NOISE_SLOPE = vec3f(3.90e-6, 9.79e-7, 8.47e-7);
 
 fn roll(v: vec3f, a: f32) -> vec3f {
     let s = sin(a);
@@ -216,7 +217,7 @@ fn vs(@builtin(vertex_index) id: u32) -> V {
         world = fromEarthLocal(n * (max(ATMOS_RADII, AURORA_MAX_RADII) + 0.002));
         n = fromEarthLocal(n);
     } else {
-        world = view(n * 0.35 + vec3f(sin(orbit), 0.0, -cos(orbit)) * 2.6);
+        world = view(n * MOON_RADIUS + vec3f(sin(orbit), 0.0, -cos(orbit)) * 2.6);
         n = view(n);
     }
 
@@ -286,9 +287,8 @@ fn skyPs(i: SkyV) -> @location(0) vec4f {
     let radiusA = mix(0.48, 1.12, hash21(cellA + 71.3));
     let chanceA = smoothstep(0.93, 0.995, seedA);
     let coreA = 1.0 - smoothstep(radiusA * 0.42, radiusA + 0.55, distanceA);
-    let twinkleA = 0.86 + 0.14 * sin(C.time * (0.7 + seedA * 1.8) + seedA * 6.2831);
     let tintA = mix(vec3f(0.70, 0.80, 1.0), vec3f(1.0, 0.91, 0.77), hash21(cellA + 19.4));
-    var stars = tintA * coreA * chanceA * twinkleA * mix(0.005, 0.08, pow(hash21(cellA + 28.1), 3.0));
+    var stars = tintA * coreA * chanceA * mix(0.005, 0.08, pow(hash21(cellA + 28.1), 3.0));
 
     let cellB = floor(pixel / 25.0);
     let localB = fract(pixel / 25.0);
@@ -812,7 +812,7 @@ fn atmosphereScattering(viewRayDirection: vec3f, sunDir: vec3f, pixelPos: vec2f)
         let grey = dot(transmittance, vec3f(0.2126, 0.7152, 0.0722));
         transmittance = mix(vec3f(grey), transmittance, LIMB_TINT);
     }
-    return Scatter(integrated * (3.2 * 0.94) + auroraGlow, mix(vec3f(1.0), transmittance, 0.94));
+    return Scatter(integrated * (SUN_E_OVER_PI * PI * 0.94) + auroraGlow, mix(vec3f(1.0), transmittance, 0.94));
 }
 
 fn viewRayFromPixel(pixel: vec2f) -> vec3f {
@@ -960,6 +960,7 @@ fn ps(i: V) -> @location(0) vec4f {
     let nightVisibility = 1.0 - twilightVisibility;
 
     var solarTransmittance = vec3f(0.0);
+    var skylight = vec3f(0.0);
     if (horizonCosine > -SUN_ANGULAR_RADIUS) {
         var sampleSunDir = sun;
         if (horizonCosine < 0.0005) {
@@ -972,8 +973,11 @@ fn ps(i: V) -> @location(0) vec4f {
         }
         let depth = sunOpticalDepth(surfacePosition, sampleSunDir);
         solarTransmittance = exp(-(BETA_R * depth.x + BETA_M_EXT * depth.y + BETA_O * depth.z));
+        skylight = 0.5 * max(horizonCosine, 0.0) * exp(-(BETA_M_EXT * depth.y + BETA_O * depth.z))
+                 * (1.0 - exp(-BETA_R * depth.x));
     }
-    let daySurface = day * (0.0005 * sunVisibility + directIrradiance * horizonVisibility * 2.2) * solarTransmittance;
+    let daySurface = day * ((0.0005 * sunVisibility + directIrradiance * horizonVisibility * SUN_E_OVER_PI) * solarTransmittance
+                            + skylight * SUN_E_OVER_PI);
 
     let cleanLights = max(lights - 0.004, vec3f(0.0));
     let nightLights = pow(max(cleanLights, vec3f(1e-6)), vec3f(0.82)) * step(vec3f(0.0001), cleanLights) * 3.8;
@@ -989,7 +993,7 @@ fn ps(i: V) -> @location(0) vec4f {
     let toCamera = normalize(-surfacePosition);
     let halfway = normalize(sun + toCamera);
 
-    const oceanWindMs = 0.5;
+    const oceanWindMs = 7.0;
     const seawaterIor = 1.34;
     const sigma2 = 0.003 + 0.00512 * oceanWindMs;
 
@@ -1007,18 +1011,18 @@ fn ps(i: V) -> @location(0) vec4f {
 
     let fresnel = 0.5 * (rs * rs + rp * rp);
     let glintRadiance = (fresnel * exp(-tan2 / sigma2)) / (4.0 * NoV * max(cos2 * cos2, 1e-4) * sigma2);
-    ground += min(glintRadiance, 12.0) * 2.2 * solarTransmittance * water * sunVisibility;
+    ground += min(glintRadiance, 12.0) * SUN_E_OVER_PI * solarTransmittance * water * sunVisibility;
 
     let cloudTwilight = exp(-max(-horizonCosine, 0.0) / 0.055) *
                         (1.0 - smoothstep(0.012, 0.075, horizonCosine));
-    let cloudLight = 0.004 + 2.1 * cloudIrradiance * solarTransmittance + 0.05 * cloudTwilight;
+    let cloudLight = 0.004 + 2.1 * (cloudIrradiance * solarTransmittance + skylight) + 0.05 * cloudTwilight;
     var auroraBounce = vec3f(0.0);
     if (nightVisibility > 0.001) {
         auroraBounce = auroraSurfaceBounce(surfacePosition, sun) * nightVisibility;
     }
     ground += auroraBounce * day * 0.45;
 
-    var cloudColor = vec3f(0.91, 0.94, 1.0) * cloudLight;
+    var cloudColor = vec3f(0.94) * cloudLight;
     cloudColor += nightSurface * 0.12 + auroraBounce * 0.35;
     return vec4f(mix(ground, cloudColor, cover), 1.0);
 }
@@ -1030,16 +1034,9 @@ fn sampleA(uv: vec2f) -> vec3f {
 @fragment
 fn bloomExtractPs(i: SkyV) -> @location(0) vec4f {
     let t = 1.0 / max(vec2f(C.width, C.height), vec2f(1.0));
-    var c = (sampleA(i.uv + vec2f(-t.x, -t.y)) + sampleA(i.uv + vec2f(t.x, -t.y)) +
-             sampleA(i.uv + vec2f(-t.x, t.y)) + sampleA(i.uv + vec2f(t.x, t.y))) * 0.25 * C.exposure;
-    // Limit glare so overexposed Earth doesn't wash out the sky.
-    c = min(c, vec3f(8.0));
-
-    let brightness = max(c.r, max(c.g, c.b));
-    var soft = clamp(brightness - BLOOM_THRESHOLD + BLOOM_KNEE, 0.0, 2.0 * BLOOM_KNEE);
-    soft = (soft * soft) / (4.0 * BLOOM_KNEE + 0.00001);
-    let contrib = max(soft, brightness - BLOOM_THRESHOLD) / max(brightness, 0.00001);
-    return vec4f(c * contrib, 1.0);
+    let c = (sampleA(i.uv + vec2f(-t.x, -t.y)) + sampleA(i.uv + vec2f(t.x, -t.y)) +
+             sampleA(i.uv + vec2f(-t.x, t.y)) + sampleA(i.uv + vec2f(t.x, t.y))) * 0.25;
+    return vec4f(c, 1.0);
 }
 
 fn bloomBlur(uv: vec2f, dir: vec2f) -> vec4f {
@@ -1092,49 +1089,47 @@ fn linearToSrgb(input: vec3f) -> vec3f {
     return mix(lo, hi, step(vec3f(0.0031308), c));
 }
 
-fn sampleChromatic(uv: vec2f, dir: vec2f, dist: vec3f) -> vec3f {
-    return vec3f(
-        textureSampleLevel(texB, samp, saturate(uv + dir * dist.r), 0.0).r,
-        textureSampleLevel(texB, samp, saturate(uv + dir * dist.g), 0.0).g,
-        textureSampleLevel(texB, samp, saturate(uv + dir * dist.b), 0.0).b);
+fn sceneAt(p: vec2i) -> vec3f {
+    let last = vec2i(vec2f(C.width, C.height)) - 1;
+    return textureLoad(texA, clamp(p, vec2i(0), last), 0).rgb;
 }
 
-fn edgeFade(uv: vec2f) -> f32 {
-    let f = smoothstep(vec2f(0.0), vec2f(0.02), uv) *
-            (1.0 - smoothstep(vec2f(0.98), vec2f(1.0), uv));
-    return f.x * f.y;
+fn hash3(seed: u32) -> vec3f {
+    var v = vec3u(seed, seed ^ 0x9e3779b9u, seed ^ 0x7f4a7c15u) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> vec3u(16u);
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3f(v >> vec3u(8u)) / 16777216.0;
 }
 
-fn computeLensFlare(uv: vec2f) -> vec3f {
-    let flipped = 1.0 - uv;
-    let ghostVec = (vec2f(0.5) - flipped) * FLARE_DISPERSAL;
-    let gvLen = length(ghostVec);
-    var dir = vec2f(1.0, 0.0);
-    if (gvLen > 1e-5) { dir = ghostVec / gvLen; }
-    let haloVec = dir * FLARE_HALO_WIDTH;
-    let distortion = vec3f(-0.008, 0.0, 0.008);
+fn satelliteRadiance(uv: vec2f, p: vec2i) -> vec3f {
+    var l = sceneAt(p) * (1.0 - 2.0 * ABI_PSF_X - 2.0 * ABI_PSF_Y)
+          + (sceneAt(p - vec2i(1, 0)) + sceneAt(p + vec2i(1, 0))) * ABI_PSF_X
+          + (sceneAt(p - vec2i(0, 1)) + sceneAt(p + vec2i(0, 1))) * ABI_PSF_Y;
+    let glare = textureSampleLevel(texB, samp, saturate(uv), 0.0).rgb;
+    l = mix(l, glare, ABI_SCATTER);
 
-    var ghosts = vec3f(0.0);
-    for (var i = 0; i < 4; i++) {
-        let offset = flipped + ghostVec * f32(i);
-        var weight = length(vec2f(0.5) - offset) / 0.7071;
-        weight = pow(saturate(1.0 - weight), 4.0) * edgeFade(offset);
-        ghosts += sampleChromatic(offset, dir, distortion) * weight;
-    }
-
-    let haloUv = flipped + haloVec;
-    var haloWeight = length(vec2f(0.5) - haloUv) / 0.7071;
-    haloWeight = pow(saturate(1.0 - haloWeight), 5.0) * edgeFade(haloUv);
-    let halo = sampleChromatic(haloUv, dir, distortion) * haloWeight;
-
-    return ghosts * FLARE_GHOST_INTENSITY + halo * FLARE_HALO_INTENSITY;
+    let pixel = u32(p.x) + u32(p.y) * u32(C.width);
+    let seed = pixel ^ (bitcast<u32>(C.time) * 0x27d4eb2du);
+    let n = (hash3(seed) - hash3(seed ^ 0x5bd1e995u)) * 2.449;
+    let albedo = max(l / SUN_E_OVER_PI, vec3f(0.0));
+    return l + n * sqrt(ABI_NOISE_FLOOR + ABI_NOISE_SLOPE * albedo) * SUN_E_OVER_PI;
 }
 
 @fragment
 fn toneMapPs(i: SkyV) -> @location(0) vec4f {
-    var hdr = textureLoad(texA, vec2i(i.pos.xy), 0).rgb * C.exposure;
-    hdr += textureSampleLevel(texB, samp, saturate(i.uv), 0.0).rgb * BLOOM_INTENSITY;
-    hdr += computeLensFlare(i.uv);
+    let p = vec2i(i.pos.xy);
+    var hdr: vec3f;
+    if (C.satelliteView > 0.5) {
+        hdr = satelliteRadiance(i.uv, p);
+    } else {
+        hdr = sceneAt(p);
+    }
+    hdr *= C.exposure;
     let peak = select(1.0 / 0.983729, C.hdrPeakRatio, C.isHdr > 0.5);
     var mapped = ACESFittedPeak(hdr, peak);
 
