@@ -168,7 +168,8 @@ private:
     bool mapSrgb = false;
     float mapWidth = 0.0f, mapHeight = 0.0f;
     ComPtr<ID3D11DepthStencilView> dsv;
-    Target scene, bloomA, bloomB;
+    static constexpr int kBloomLevels = 7;
+    Target scene, bloom[kBloomLevels];
     ComPtr<ID3D11Texture2D> sceneSamples;
     ComPtr<ID3D11Resource> sceneResolved;
     ComPtr<ID3D11RenderTargetView> sceneSamplesRtv;
@@ -178,18 +179,17 @@ private:
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, skyVs;
     ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, auroraFootprintPs;
-    ComPtr<ID3D11PixelShader> extractPs, blurHPs, blurVPs, toneMapPs;
-    ComPtr<ID3D11BlendState> blend;
+    ComPtr<ID3D11PixelShader> extractPs, downsamplePs, upsamplePs, toneMapPs;
+    ComPtr<ID3D11BlendState> blend, addBlend;
     ComPtr<ID3D11DepthStencilState> atmosDepth;
     ComPtr<ID3D11Buffer> cb;
     Constants constants{};
-    D3D11_VIEWPORT mainViewport{}, bloomViewport{}, auroraViewport{};
+    D3D11_VIEWPORT mainViewport{}, bloomViewports[kBloomLevels]{}, auroraViewport{};
     float prevTime = 0.0f;
     bool hasPrevFrame = false;
 };
 
 D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(window) {
-    const UINT bloomWidth = config.width / 4, bloomHeight = config.height / 4;
     const std::string& prefix = config.textureSet;
 
     DXGI_SWAP_CHAIN_DESC sd{};
@@ -321,8 +321,12 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         Check(device->CreateRenderTargetView(sceneSamples.Get(), nullptr, &sceneSamplesRtv),
               "CreateSceneSamplesRTV");
     }
-    bloomA = MakeTarget(device.Get(), bloomWidth, bloomHeight);
-    bloomB = MakeTarget(device.Get(), bloomWidth, bloomHeight);
+    for (int i = 0; i < kBloomLevels; ++i) {
+        const UINT bw = std::max(1u, config.width >> (i + 1));
+        const UINT bh = std::max(1u, config.height >> (i + 1));
+        bloom[i] = MakeTarget(device.Get(), bw, bh);
+        bloomViewports[i] = {0, 0, float(bw), float(bh), 0, 1};
+    }
     const float zero[4] = {0, 0, 0, 0};
     for (int i = 0; i < 2; ++i) {
         auroraTargets[i] = MakeTarget(device.Get(), kAuroraWidth, kAuroraHeight,
@@ -368,8 +372,8 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     atmosPs = makePs("atmosPs");
     skyPs = makePs("skyPs");
     extractPs = makePs("bloomExtractPs");
-    blurHPs = makePs("bloomBlurHPs");
-    blurVPs = makePs("bloomBlurVPs");
+    downsamplePs = makePs("bloomDownsamplePs");
+    upsamplePs = makePs("bloomUpsamplePs");
     auroraFootprintPs = makePs("auroraFootprintPs");
     toneMapPs = makePs("toneMapPs");
     const auto sunLutPs = makePs("sunLutPs");
@@ -384,6 +388,17 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     rt.DestBlendAlpha = D3D11_BLEND_ZERO;
     rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
     Check(device->CreateBlendState(&bd, &blend), "CreateBlendState");
+
+    D3D11_BLEND_DESC addBd{};
+    auto& art = addBd.RenderTarget[0];
+    art.BlendEnable = TRUE;
+    art.SrcBlend = D3D11_BLEND_ONE;
+    art.DestBlend = D3D11_BLEND_ONE;
+    art.BlendOp = art.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    art.SrcBlendAlpha = D3D11_BLEND_ONE;
+    art.DestBlendAlpha = D3D11_BLEND_ZERO;
+    art.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    Check(device->CreateBlendState(&addBd, &addBlend), "CreateAddBlendState");
 
     D3D11_DEPTH_STENCIL_DESC ds{};
     ds.DepthEnable = TRUE;
@@ -411,7 +426,6 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     mapSrgb = !swapIsFloat;
 
     mainViewport = {0, 0, float(config.width), float(config.height), 0, 1};
-    bloomViewport = {0, 0, float(bloomWidth), float(bloomHeight), 0, 1};
     auroraViewport = {0, 0, float(kAuroraWidth), float(kAuroraHeight), 0, 1};
 
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -478,6 +492,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     constants.cameraYaw = frame.cameraYaw;
     constants.cameraPitch = frame.cameraPitch;
     constants.cameraZoom = frame.zoom;
+    constants.padding = frame.body ? 1.0f : 0.0f;
     const Camera cam = ComputeCamera(frame);
     const Vec3 rows[7] = {cam.right, cam.up, cam.forward, cam.center, cam.skyRight, cam.skyUp, cam.skyForward};
     constants.moonState[0] = float(cam.moon.x);
@@ -534,30 +549,34 @@ void D3D11Renderer::Render(const FrameState& frame) {
     context->ResolveSubresource(sceneResolved.Get(), 0, sceneSamples.Get(), 0,
                                 DXGI_FORMAT_R16G16B16A16_FLOAT);
     context->VSSetShader(skyVs.Get(), nullptr, 0);
-    if (constants.satelliteView > 0.5f) {
-        context->RSSetViewports(1, &bloomViewport);
-        SetTarget(bloomA.rtv, nullptr);
-        SetSrv(6, scene.srv.Get());
-        Fullscreen(extractPs);
-        SetSrv(6, nullptr);
+    context->RSSetViewports(1, &bloomViewports[0]);
+    SetTarget(bloom[0].rtv, nullptr);
+    SetSrv(6, scene.srv.Get());
+    Fullscreen(extractPs);
+    SetSrv(6, nullptr);
 
-        for (int pass = 0; pass < 2; ++pass) {
-            SetTarget(bloomB.rtv, nullptr);
-            SetSrv(7, bloomA.srv.Get());
-            Fullscreen(blurHPs);
-            SetSrv(7, nullptr);
-
-            SetTarget(bloomA.rtv, nullptr);
-            SetSrv(7, bloomB.srv.Get());
-            Fullscreen(blurVPs);
-            SetSrv(7, nullptr);
-        }
+    for (int i = 1; i < kBloomLevels; ++i) {
+        context->RSSetViewports(1, &bloomViewports[i]);
+        SetTarget(bloom[i].rtv, nullptr);
+        SetSrv(7, bloom[i - 1].srv.Get());
+        Fullscreen(downsamplePs);
+        SetSrv(7, nullptr);
     }
+
+    context->OMSetBlendState(addBlend.Get(), nullptr, 0xffffffff);
+    for (int i = kBloomLevels - 1; i > 0; --i) {
+        context->RSSetViewports(1, &bloomViewports[i - 1]);
+        SetTarget(bloom[i - 1].rtv, nullptr);
+        SetSrv(7, bloom[i].srv.Get());
+        Fullscreen(upsamplePs);
+        SetSrv(7, nullptr);
+    }
+    context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 
     context->RSSetViewports(1, &mainViewport);
     SetTarget(backRtv, nullptr);
     SetSrv(6, scene.srv.Get());
-    SetSrv(7, bloomA.srv.Get());
+    SetSrv(7, bloom[0].srv.Get());
     Fullscreen(toneMapPs);
     SetSrv(6, nullptr);
     SetSrv(7, nullptr);

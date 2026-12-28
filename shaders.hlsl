@@ -39,7 +39,7 @@ static const float TWO_PI = 2.0 * PI;
 static const uint SLICES = 96, STACKS = 48;
 
 static const float DAY_IN_SECOND = 86400.0;
-static const float TIME_SCALE = DAY_IN_SECOND / 2;
+static const float TIME_SCALE = DAY_IN_SECOND / 5;
 
 static const float BUMPINESS = 1.35;
 
@@ -80,7 +80,7 @@ static const float MOON_ARG_PERIGEE_0    = 0.0;
 static const float MOON_ASC_NODE_0       = 0.0;
 
 static const float CAMERA_DIST = 8.6035;
-static const float3 PLANET_CENTER = float3(0.0, 0.0, CAMERA_DIST);
+#define PLANET_CENTER (camCenter.xyz)
 static const float Z_NEAR = 1.0;
 static const float Z_FAR = 145.0 + CAMERA_DIST;
 
@@ -477,17 +477,17 @@ bool rayEllipsoid(float3 origin, float3 direction, float3 radii, out float nearT
     float3 os = oL / radii;
     float3 ds = dL / radii;
     float a = dot(ds, ds);
-    float b = dot(os, ds);
-    float c = dot(os, os) - 1.0;
-    float h = b * b - a * c;
-    if (h < 0.0) {
+    float tMid = -dot(os, ds) / a;
+    float3 om = os + ds * tMid;
+    float rem = 1.0 - dot(om, om);
+    if (rem < 0.0) {
         nearT = 0.0;
         farT = 0.0;
         return false;
     }
-    float root = sqrt(h);
-    nearT = (-b - root) / a;
-    farT = (-b + root) / a;
+    float halfSpan = sqrt(rem / a);
+    nearT = tMid - halfSpan;
+    farT = tMid + halfSpan;
     return farT > 0.0;
 }
 
@@ -560,22 +560,23 @@ float4 sunLutPs(SkyV i) : SV_Target {
 }
 
 float3 sunOpticalDepth(float3 samplePosition, float3 sunDir) {
-    float groundNear, groundFar;
-    bool groundHit = rayEllipsoid(samplePosition, sunDir, GROUND_RADII, groundNear, groundFar);
-    if (groundHit && groundFar > 0.0001 && groundNear > -0.0001) {
-        return float3(1.0e4, 1.0e4, 1.0e4);
-    }
-
     float3 pLocal = toEarthLocal(samplePosition - PLANET_CENTER);
     float3 pSurf, nSurf;
     float altitude;
     ellipsoidSurfaceFrame(pLocal, pSurf, nSurf, altitude);
+    float3 dLocal = normalize(toEarthLocal(sunDir));
+    float mu = clamp(dot(nSurf, dLocal), -1.0, 1.0);
+
+    float groundNear, groundFar;
+    bool groundHit = rayEllipsoid(samplePosition, sunDir, GROUND_RADII, groundNear, groundFar);
+    if (groundHit && groundFar > 0.0001 && (groundNear > -0.0001 || (altitude < 0.0002 && mu < -0.001))) {
+        return float3(1.0e4, 1.0e4, 1.0e4);
+    }
+
     if (altitude >= ATMOS_HEIGHT) {
         return float3(0.0, 0.0, 0.0);
     }
 
-    float3 dLocal = normalize(toEarthLocal(sunDir));
-    float mu = clamp(dot(nSurf, dLocal), -1.0, 1.0);
     float h0 = max(altitude, 0.0);
 
     float rc;
@@ -930,12 +931,13 @@ AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir, float2 pix
     bool hitsAtmos = rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, ATMOS_RADII, outerNear, outerFar);
 
     bool hitsGround = false;
+    float groundNear = 0.0;
     float3 integrated = float3(0.0, 0.0, 0.0);
     float3 totalExtinction = float3(0.0, 0.0, 0.0);
     float3 transmittanceRgb = float3(1.0, 1.0, 1.0);
 
     if (hitsAtmos) {
-        float groundNear, groundFar;
+        float groundFar;
         hitsGround = rayEllipsoid(float3(0.0, 0.0, 0.0), rayDir, GROUND_RADII, groundNear, groundFar) && groundNear > outerNear;
         float rayEnd = hitsGround ? groundNear : outerFar;
         float rayStart = max(outerNear, 0.0);
@@ -990,10 +992,15 @@ AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir, float2 pix
     }
 
     float3 auroraGlow = integrateAurora(rayDir, sunDir, hitsGround, totalExtinction, pixelPos);
-    o.color = float4(integrated * (SUN_E_OVER_PI * PI * 0.94) + auroraGlow, 1.0);
+    float limbBoost = (cameraPadding > 0.5) ? 3.5 : 1.0;
+    o.color = float4(integrated * (SUN_E_OVER_PI * PI * 0.94 * limbBoost) + auroraGlow, 1.0);
+    float grey = dot(transmittanceRgb, float3(0.2126, 0.7152, 0.0722));
     if (!hitsGround) {
-        float grey = dot(transmittanceRgb, float3(0.2126, 0.7152, 0.0722));
         transmittanceRgb = lerp(float3(grey, grey, grey), transmittanceRgb, LIMB_TINT);
+    } else {
+        float3 hitLocal = toEarthLocal(rayDir * groundNear - PLANET_CENTER);
+        float nightSide = smoothstep(0.05, -0.10, dot(normalize(hitLocal), normalize(toEarthLocal(sunDir))));
+        transmittanceRgb = lerp(transmittanceRgb, lerp(float3(grey, grey, grey), transmittanceRgb, LIMB_TINT), nightSide);
     }
     o.trans = float4(lerp(float3(1.0, 1.0, 1.0), transmittanceRgb, 0.94), 1.0);
     return o;
@@ -1601,7 +1608,7 @@ float4 ps(V i) : SV_Target {
 
         float3 shadow = earthShadowOnMoon(i.worldPos, sun);
         float moonDay = moonBrdf * saturate(dot(normal, sun) * 8.0);
-        return float4(rock * (0.002 + earthshine + shadow * moonDay * 2.2), 1.0);
+        return float4(rock * (earthshine + shadow * moonDay * 1.15), 1.0);
     }
 
     float3 east;
@@ -1671,7 +1678,10 @@ float4 ps(V i) : SV_Target {
 
     float3 cleanLights = max(lights - 0.004, 0.0);
     float3 nightLights = pow(max(cleanLights, 1e-6), 0.82) * step(0.0001, cleanLights) * 3.8;
-    float3 nightSurface = nightLights * nightVisibility;
+    const float NIGHT_REF_DIST = CAMERA_DIST - EARTH_EQ_RADIUS;
+    float camDist = max(length(surfacePosition), NIGHT_REF_DIST);
+    float nightDistScale = (NIGHT_REF_DIST * NIGHT_REF_DIST) / (camDist * camDist);
+    float3 nightSurface = nightLights * nightVisibility * nightDistScale;
 
     float3 nightAmbient = (day * 0.015 + float3(0.0008, 0.0010, 0.0014)) * float3(0.92, 0.96, 1.02) * nightVisibility;
 
@@ -1709,6 +1719,10 @@ float4 ps(V i) : SV_Target {
 
     float cloudShade = 1.0 - 0.4 * saturate(stormShadow - stormCover);
     float3 cloudLight = 0.004 + 2.1 * (cloudIrradiance * solarTransmittance * cloudShade + skylight) + 0.05 * cloudTwilight;
+    // Forward scattering brightens clouds when the Sun sits nearly behind Earth's crescent.
+    float cloudForward = pow(max(saturate(dot(-toCamera, sun)), 1e-6), 6.0)
+                       * smoothstep(-0.12, 0.18, horizonCosine);
+    cloudLight += cloudForward * 0.9 * solarTransmittance;
     float3 auroraBounce = (nightVisibility > 0.001)
         ? auroraSurfaceBounce(surfacePosition, sun) * nightVisibility
         : float3(0.0, 0.0, 0.0);
@@ -1719,34 +1733,60 @@ float4 ps(V i) : SV_Target {
     return float4(lerp(ground, cloudColor, cover), 1.0);
 }
 
+float3 softThreshold(float3 c, float threshold, float knee) {
+    float br = max(c.r, max(c.g, c.b));
+    float soft = clamp(br - threshold + knee, 0.0, 2.0 * knee);
+    soft = (soft * soft) / max(4.0 * knee, 1e-4);
+    float contrib = max(soft, br - threshold) / max(br, 1e-4);
+    return c * max(contrib, 0.0);
+}
+
+float3 extractTap(float3 s) {
+    s = clamp(s, 0.0, 16.0);
+    return softThreshold(s, 0.55, 0.40);
+}
+
 float4 bloomExtractPs(SkyV i) : SV_Target {
-    float2 texel = 1.0 / max(resolution, 1.0);
-    float3 c = (
-        hdrScene.Sample(smooth, saturate(i.uv + float2(-texel.x, -texel.y))).rgb +
-        hdrScene.Sample(smooth, saturate(i.uv + float2( texel.x, -texel.y))).rgb +
-        hdrScene.Sample(smooth, saturate(i.uv + float2(-texel.x,  texel.y))).rgb +
-        hdrScene.Sample(smooth, saturate(i.uv + float2( texel.x,  texel.y))).rgb
-    ) * 0.25;
+    float tw, th;
+    hdrScene.GetDimensions(tw, th);
+    float2 t = 1.0 / max(float2(tw, th), 1.0);
+    float3 c = 0.25 * (
+        extractTap(hdrScene.SampleLevel(lutSampler, i.uv + float2(-t.x, -t.y), 0).rgb) +
+        extractTap(hdrScene.SampleLevel(lutSampler, i.uv + float2( t.x, -t.y), 0).rgb) +
+        extractTap(hdrScene.SampleLevel(lutSampler, i.uv + float2(-t.x,  t.y), 0).rgb) +
+        extractTap(hdrScene.SampleLevel(lutSampler, i.uv + float2( t.x,  t.y), 0).rgb)
+    );
     return float4(c, 1.0);
 }
 
-float4 bloomBlur(float2 uv, float2 dir) {
-    static const float weights[5] = { 0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216 };
-    float3 sum = bloomTex.Sample(smooth, saturate(uv)).rgb * weights[0];
-    [unroll] for (int k = 1; k < 5; ++k) {
-        float2 off = dir * (float)k;
-        sum += bloomTex.Sample(smooth, saturate(uv + off)).rgb * weights[k];
-        sum += bloomTex.Sample(smooth, saturate(uv - off)).rgb * weights[k];
-    }
-    return float4(sum, 1.0);
+float4 bloomDownsamplePs(SkyV i) : SV_Target {
+    float tw, th;
+    bloomTex.GetDimensions(tw, th);
+    float2 t = 1.0 / max(float2(tw, th), 1.0);
+    float3 c = 0.25 * (
+        bloomTex.SampleLevel(lutSampler, i.uv + float2(-t.x, -t.y), 0).rgb +
+        bloomTex.SampleLevel(lutSampler, i.uv + float2( t.x, -t.y), 0).rgb +
+        bloomTex.SampleLevel(lutSampler, i.uv + float2(-t.x,  t.y), 0).rgb +
+        bloomTex.SampleLevel(lutSampler, i.uv + float2( t.x,  t.y), 0).rgb
+    );
+    return float4(c, 1.0);
 }
 
-float4 bloomBlurHPs(SkyV i) : SV_Target {
-    return bloomBlur(i.uv, float2(4.0 / max(resolution.x, 1.0), 0.0));
-}
-
-float4 bloomBlurVPs(SkyV i) : SV_Target {
-    return bloomBlur(i.uv, float2(0.0, 4.0 / max(resolution.y, 1.0)));
+float4 bloomUpsamplePs(SkyV i) : SV_Target {
+    float tw, th;
+    bloomTex.GetDimensions(tw, th);
+    float2 t = 1.5 / max(float2(tw, th), 1.0);
+    float3 c =
+          bloomTex.SampleLevel(lutSampler, i.uv + float2(-t.x, -t.y), 0).rgb * 1.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2( 0.0, -t.y), 0).rgb * 2.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2( t.x, -t.y), 0).rgb * 1.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2(-t.x,  0.0), 0).rgb * 2.0
+        + bloomTex.SampleLevel(lutSampler, i.uv,                       0).rgb * 4.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2( t.x,  0.0), 0).rgb * 2.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2(-t.x,  t.y), 0).rgb * 1.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2( 0.0,  t.y), 0).rgb * 2.0
+        + bloomTex.SampleLevel(lutSampler, i.uv + float2( t.x,  t.y), 0).rgb * 1.0;
+    return float4(c * (1.0 / 16.0), 1.0);
 }
 
 static const float3x3 ACESInputMat = {
@@ -1803,8 +1843,7 @@ float3 satelliteRadiance(float2 uv, int2 p) {
     float3 l = sceneAt(p) * (1.0 - 2.0 * ABI_PSF_X - 2.0 * ABI_PSF_Y)
              + (sceneAt(p - int2(1, 0)) + sceneAt(p + int2(1, 0))) * ABI_PSF_X
              + (sceneAt(p - int2(0, 1)) + sceneAt(p + int2(0, 1))) * ABI_PSF_Y;
-    float3 glare = bloomTex.Sample(smooth, saturate(uv)).rgb;
-    l = lerp(l, glare, ABI_SCATTER);
+    // Multi-scale HDR gleam is added in toneMapPs instead of mixing a thresholded mip here.
 
     uint pixel = uint(p.x) + uint(p.y) * uint(resolution.x);
     uint seed = pixel ^ (asuint(time) * 0x27d4eb2du);
@@ -1821,9 +1860,16 @@ float4 toneMapPs(SkyV i) : SV_Target {
     } else {
         hdr = sceneAt(p);
     }
+    float3 gleam = max(bloomTex.SampleLevel(lutSampler, i.uv, 0).rgb, 0.0);
+    float3 gleamTint = float3(0.76, 0.93, 1.24);
+    float hdrStrength = (cameraPadding > 0.5) ? 0.09 : 0.03;
+    hdr += gleam * gleamTint * hdrStrength;
     hdr *= exposure;
     float peak = (isHdr > 0.5) ? hdrPeakRatio : (1.0 / 0.983729);
     float3 mapped = ACESFittedPeak(hdr, peak);
+    // Lift the faint outer optical veil past ACES's toe so the blue halo fades smoothly into space.
+    float veilStrength = (cameraPadding > 0.5) ? 0.03 : 0.008;
+    mapped += gleam * exposure * gleamTint * veilStrength * (1.0 - saturate(mapped / peak));
 
     if (isHdr > 0.5) {
         return float4(mapped * scRgbScale, 1.0);
