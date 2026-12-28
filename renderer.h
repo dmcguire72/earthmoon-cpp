@@ -21,6 +21,9 @@ struct FrameState {
     float cameraYaw = 0.0f;
     float cameraPitch = 0.0f;
     float zoom = 1.0f;        // 1 = full disk
+    int body = 0;             // 0 = Earth, 1 = Moon
+    bool holdEarth = false;   // follow the Moon so Earth stays in frame
+    float anchorTime = 0.0f;  // when the Moon view was opened
 };
 
 class Renderer {

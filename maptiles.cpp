@@ -39,7 +39,7 @@ cbuffer C : register(b0) { float2 res; float tanHalf, fade; float yaw, pitch, sc
 Texture2D tiles : register(t0); Texture2D label : register(t1); Texture2D logo : register(t2); SamplerState smp : register(s0);
 float4 vs(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2,-2) + float2(-1,1), 0, 1); }
 float3 toLocal(float3 v) {
-    float s, c; sincos(pitch, s, c); v = float3(v.x, c*v.y - s*v.z, c*v.z + s*v.y);
+    float s, c; sincos(pitch, s, c); v = float3(v.x, c*v.y + s*v.z, c*v.z - s*v.y);
     sincos(yaw, s, c); return float3(c*v.x - s*v.z, v.y, c*v.z + s*v.x);
 }
 float4 ps(float4 pos : SV_Position) : SV_Target {
@@ -237,13 +237,19 @@ void MapOverlay::Draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* targ
     fade = fade * fade * (3.0f - 2.0f * fade);
     if (m.dead || fade <= 0.0f) return;
 
-    const float lat = std::clamp(frame.cameraPitch, -1.48f, 1.48f);
-    const float kmPerPixel = 2.0f * 35790.0f * 0.15305f / frame.zoom / height;
-    const int z = std::clamp(int(std::floor(std::log2(156.543f * std::cos(lat) / kmPerPixel) + 0.4f)), 4, 18);
+    constexpr double kPiD = 3.14159265358979323846;
+    constexpr double kLonOffsetD = 75.2 * kPiD / 180.0;
+    constexpr double kA2OverB2 = (6378.137 * 6378.137) / (6356.752 * 6356.752);
+
+    const double latC = -double(frame.cameraPitch);
+    const double lat = std::clamp(std::atan(kA2OverB2 * std::tan(latC)), -1.48, 1.48);
+    const double kmPerPixel = 2.0 * 35790.0 * 0.15305 / frame.zoom / height;
+    const int z = std::clamp(int(std::floor(std::log2(156.543 * std::cos(lat) / kmPerPixel))), 4, 18);
     const int n = 1 << z;
-    float u = (frame.cameraYaw - kLonOffset) / (2.0f * kPi) + 0.5f;
+    double u = (double(frame.cameraYaw) - kLonOffsetD) / (2.0 * kPiD) + 0.5;
     u -= std::floor(u);
-    const int cx = int(u * n), cy = int((0.5f - std::asinh(std::tan(lat)) / (2.0f * kPi)) * n);
+    const double v = 0.5 - std::asinh(std::tan(lat)) / (2.0 * kPiD);
+    const int cx = int(std::floor(u * n)), cy = int(std::floor(v * n));
     const int x0 = cx - kCols / 2, y0 = cy - kRows / 2;
 
     auto upload = [&](int col, int row, const Pixels& pixels) {

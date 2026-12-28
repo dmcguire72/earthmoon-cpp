@@ -20,6 +20,7 @@
 
 #include "renderer.h"
 #include "maptiles.h"
+#include "camera.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -33,8 +34,10 @@ struct Constants {
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
     float lutSliceW, deltaTime, resetAurora, satelliteView;
     float cameraYaw, cameraPitch, cameraZoom, padding;
+    float camera[7][4];
+    float moonState[4];
 };
-static_assert(sizeof(Constants) == 64);
+static_assert(sizeof(Constants) == 192);
 
 void Check(HRESULT hr, const std::string& what) {
     if (FAILED(hr)) {
@@ -475,6 +478,17 @@ void D3D11Renderer::Render(const FrameState& frame) {
     constants.cameraYaw = frame.cameraYaw;
     constants.cameraPitch = frame.cameraPitch;
     constants.cameraZoom = frame.zoom;
+    const Camera cam = ComputeCamera(frame);
+    const Vec3 rows[7] = {cam.right, cam.up, cam.forward, cam.center, cam.skyRight, cam.skyUp, cam.skyForward};
+    constants.moonState[0] = float(cam.moon.x);
+    constants.moonState[1] = float(cam.moon.y);
+    constants.moonState[2] = float(cam.moon.z);
+    constants.moonState[3] = float(cam.moonSpin);
+    for (int i = 0; i < 7; ++i) {
+        constants.camera[i][0] = float(rows[i].x);
+        constants.camera[i][1] = float(rows[i].y);
+        constants.camera[i][2] = float(rows[i].z);
+    }
     constants.deltaTime = dt;
     constants.resetAurora = firstFrame ? 1.0f : 0.0f;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
@@ -548,7 +562,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     SetSrv(6, nullptr);
     SetSrv(7, nullptr);
 
-    if (map) map->Draw(context.Get(), backRtv.Get(), frame, mapWidth, mapHeight, mapScale, mapSrgb);
+    if (map && frame.body == 0) map->Draw(context.Get(), backRtv.Get(), frame, mapWidth, mapHeight, mapScale, mapSrgb);
 
     Check(swap->Present(1, 0), "Present");
 }

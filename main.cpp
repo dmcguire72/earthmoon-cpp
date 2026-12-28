@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
 #include <fstream>
 #include <stdexcept>
@@ -75,6 +76,23 @@ constexpr float kRadiansPerPixel = 1.0f / 629.0f;
 float g_targetYaw = 0.0f, g_targetPitch = 0.0f, g_targetZoom = 1.0f;
 POINT g_lastMouse{};
 bool g_dragging = false;
+POINT g_pressed{};
+int g_body = 0;
+bool g_holdEarth = false, g_switched = false;
+constexpr UINT kMenuEarth = 1, kMenuMoon = 2, kMenuHold = 3;
+
+void Select(HWND hwnd, UINT id) {
+    if (id == kMenuHold) {
+        g_holdEarth = !g_holdEarth;
+        CheckMenuItem(GetMenu(hwnd), kMenuHold, g_holdEarth ? MF_CHECKED : MF_UNCHECKED);
+    } else {
+        g_body = id == kMenuMoon ? 1 : 0;
+        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuMoon, id, MF_BYCOMMAND);
+    }
+    g_targetYaw = g_targetPitch = 0.0f;
+    g_targetZoom = 1.0f;
+    g_switched = true;
+}
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_CLOSE || (msg == WM_KEYDOWN && wp == VK_ESCAPE)) {
@@ -84,22 +102,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEWHEEL) {
         const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
         if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) {
-            g_targetZoom = std::fmax(kMinZoom, std::fmin(g_maxZoom,
+            g_targetZoom = std::fmax(kMinZoom, std::fmin(g_body ? 8.0f : g_maxZoom,
                 g_targetZoom * std::pow(kZoomPerNotch, notches)));
         } else {
             g_targetEv = std::fmax(kMinEv, std::fmin(kMaxEv, g_targetEv + notches * kEvPerNotch));
         }
         return 0;
     }
-
-    if (msg == WM_LBUTTONUP && g_logoAvailable && g_targetZoom > 5.0f) {
-        const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
-        if (x >= 10 && x < 150 && y >= static_cast<int>(kHeight) - 46 && y < static_cast<int>(kHeight) - 10) {
-            ShellExecuteW(nullptr, L"open", L"https://www.maptiler.com", nullptr, nullptr, SW_SHOWNORMAL);
-            return 0;
-        }
+    if (msg == WM_COMMAND) {
+        Select(hwnd, LOWORD(wp));
+        return 0;
     }
-
+    if (msg == WM_KEYDOWN && (wp == '1' || wp == '2')) {
+        Select(hwnd, wp == '1' ? kMenuEarth : kMenuMoon);
+        return 0;
+    }
     if (msg == WM_MBUTTONDOWN) {
         if (wp & MK_SHIFT) {
             g_targetYaw = std::round(g_targetYaw / (2.0f * kPi)) * 2.0f * kPi;
@@ -110,28 +127,32 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     }
-    if (msg == WM_MOUSEMOVE) {
-        if (!(wp & MK_SHIFT)) {
-            g_dragging = false;
-            return 0;
-        }
-        const POINT p{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
-        if (g_dragging) {
-            const float scale = kRadiansPerPixel / g_targetZoom;
-            g_targetYaw -= static_cast<float>(p.x - g_lastMouse.x) * scale;
-            g_targetPitch = std::fmax(-kMaxPitch, std::fmin(kMaxPitch,
-                g_targetPitch + static_cast<float>(p.y - g_lastMouse.y) * scale));
-        } else {
-            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
-            TrackMouseEvent(&track);
-        }
-        g_lastMouse = p;
+    const POINT p{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+    if (msg == WM_LBUTTONDOWN) {
+        SetCapture(hwnd);
         g_dragging = true;
+        g_pressed = g_lastMouse = p;
         return 0;
     }
-    if (msg == WM_MOUSELEAVE || msg == WM_KILLFOCUS || (msg == WM_KEYUP && wp == VK_SHIFT)) {
-        g_dragging = false;
+    if (msg == WM_MOUSEMOVE && g_dragging) {
+        const float scale = kRadiansPerPixel / g_targetZoom;
+        g_targetYaw -= static_cast<float>(p.x - g_lastMouse.x) * scale;
+        const float pitchDirection = g_body == 0 ? -1.0f : 1.0f;
+        g_targetPitch = std::fmax(-kMaxPitch, std::fmin(kMaxPitch,
+            g_targetPitch + pitchDirection * static_cast<float>(p.y - g_lastMouse.y) * scale));
+        g_lastMouse = p;
+        return 0;
     }
+    if (msg == WM_LBUTTONUP) {
+        const bool click = std::abs(p.x - g_pressed.x) < 4 && std::abs(p.y - g_pressed.y) < 4;
+        ReleaseCapture();
+        if (click && g_body == 0 && g_logoAvailable && g_targetZoom > 5.0f && p.x >= 10 && p.x < 150 &&
+            p.y >= static_cast<int>(kHeight) - 46 && p.y < static_cast<int>(kHeight) - 10) {
+            ShellExecuteW(nullptr, L"open", L"https://www.maptiler.com", nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        return 0;
+    }
+    if (msg == WM_CAPTURECHANGED) g_dragging = false;
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -147,15 +168,22 @@ struct Window {
         if (!RegisterClassW(&wc)) throw std::runtime_error("RegisterClass failed.");
 
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        HMENU bodies = CreatePopupMenu(), bar = CreateMenu();
+        AppendMenuW(bodies, MF_STRING, kMenuEarth, L"&Earth\t1");
+        AppendMenuW(bodies, MF_STRING, kMenuMoon, L"&Moon\t2");
+        AppendMenuW(bodies, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(bodies, MF_STRING, kMenuHold, L"&Keep Earth in frame (Moon view)");
+        AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(bodies), L"&Body");
+        CheckMenuRadioItem(bar, kMenuEarth, kMenuMoon, kMenuEarth, MF_BYCOMMAND);
         RECT r{0, 0, static_cast<LONG>(kWidth), static_cast<LONG>(kHeight)};
-        AdjustWindowRect(&r, style, FALSE);
+        AdjustWindowRect(&r, style, TRUE);
         const int w = r.right - r.left, h = r.bottom - r.top;
         RECT work{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
         const int x = work.left + std::max(0L, (work.right - work.left - w) / 2);
         const int y = work.top + std::max(0L, (work.bottom - work.top - h) / 2);
-        hwnd = CreateWindowExW(0, wc.lpszClassName, L"Earth Simulator", style,
-                               x, y, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+        hwnd = CreateWindowExW(0, wc.lpszClassName, L"Space Simulator", style,
+                               x, y, w, h, nullptr, bar, wc.hInstance, nullptr);
         if (!hwnd) throw std::runtime_error("CreateWindow failed.");
         ShowWindow(hwnd, SW_SHOW);
     }
@@ -194,15 +222,16 @@ void Run(const Options& options) {
     config.peakNits = options.peakNits;
     config.satelliteView = options.satelliteView;
     config.mapApiKey = ReadApiKey(config.rootDir / "settings.ini");
-    if (!config.mapApiKey.empty()) g_maxZoom = 200.0f;
+    if (!config.mapApiKey.empty()) g_maxZoom = 4000.0f;
     g_logoAvailable = !config.mapApiKey.empty() &&
                       std::filesystem::exists(config.rootDir / "assets" / "maptiler_logo.png");
     std::printf("using %s textures.\n", config.textureSet.c_str());
 
     const char* problem = config.mapApiKey.empty() ? "no API key in settings.ini"
                         : !g_logoAvailable ? "assets/maptiler_logo.png is missing" : nullptr;
-    std::printf("map imagery: %s\n", problem ? problem : "enabled");
-    if (problem) SetWindowTextA(window.hwnd, (std::string("Earth Simulator - map off: ") + problem).c_str());
+    std::printf("map imagery: %s (settings read from %s)\n", problem ? problem : "enabled",
+                (config.rootDir / "settings.ini").string().c_str());
+    if (problem) SetWindowTextA(window.hwnd, (std::string("Space Simulator - map off: ") + problem).c_str());
 
     const std::unique_ptr<Renderer> renderer = D3D11RendererFactory(window.hwnd, config);
 
@@ -224,6 +253,14 @@ void Run(const Options& options) {
         frame.cameraPitch += (g_targetPitch - frame.cameraPitch) * ease;
         frame.zoom += (g_targetZoom - frame.zoom) * ease;
         frame.time = time;
+        if (g_switched) {
+            g_switched = false;
+            frame.body = g_body;
+            frame.holdEarth = g_holdEarth;
+            frame.anchorTime = time;
+            frame.cameraYaw = frame.cameraPitch = 0.0f;
+            frame.zoom = 1.0f;
+        }
         frame.exposure = std::exp2(ev);
         renderer->Render(frame);
         if (IsIconic(window.hwnd)) Sleep(50);

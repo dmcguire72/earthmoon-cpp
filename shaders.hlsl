@@ -13,6 +13,10 @@ cbuffer C : register(b0) {
     float cameraYaw;
     float cameraPitch;
     float cameraZoom;
+    float cameraPadding;
+    float4 camRight, camUp, camForward, camCenter;
+    float4 skyRight, skyUp, skyForward;
+    float4 moonState;  // position in the camera frame, spin angle
 };
 Texture2D earthMap : register(t0);
 Texture2D moonMap : register(t1);
@@ -165,19 +169,11 @@ float3 roll(float3 v, float a) {
 }
 
 float3 view(float3 v) {
-    float s, c;
-    sincos(cameraYaw, s, c);
-    v = float3(c * v.x + s * v.z, v.y, c * v.z - s * v.x);
-    sincos(cameraPitch, s, c);
-    return float3(v.x, c * v.y + s * v.z, c * v.z - s * v.y);
+    return float3(dot(v, camRight.xyz), dot(v, camUp.xyz), dot(v, camForward.xyz));
 }
 
 float3 invView(float3 v) {
-    float s, c;
-    sincos(cameraPitch, s, c);
-    v = float3(v.x, c * v.y - s * v.z, c * v.z + s * v.y);
-    sincos(cameraYaw, s, c);
-    return float3(c * v.x - s * v.z, v.y, c * v.z + s * v.x);
+    return v.x * camRight.xyz + v.y * camUp.xyz + v.z * camForward.xyz;
 }
 
 float3 fromEarthLocal(float3 v) { return view(roll(v, 0.0)); }
@@ -198,41 +194,9 @@ float earthSpinAngle(float simTime) {
 }
 
 MoonState evaluateMoon() {
-    float simTime = time * TIME_SCALE;
-
-    float M = wrap2Pi(MOON_MEAN_ANOMALY_0 + TWO_PI * (simTime / MOON_ANOMALISTIC_MON));
-
-    float E = M + MOON_ECCENTRICITY * sin(M);
-    [unroll] for (int k = 0; k < 4; ++k) {
-        E -= (E - MOON_ECCENTRICITY * sin(E) - M) / (1.0 - MOON_ECCENTRICITY * cos(E));
-    }
-
-    float cosE = cos(E);
-    float sinE = sin(E);
-    float r = MOON_SEMIMAJOR_AXIS * (1.0 - MOON_ECCENTRICITY * cosE);
-    float nu = atan2(sqrt(1.0 - MOON_ECCENTRICITY * MOON_ECCENTRICITY) * sinE,
-                     cosE - MOON_ECCENTRICITY);
-
-    float omega = MOON_ARG_PERIGEE_0 + TWO_PI * simTime *
-                  (1.0 / MOON_DRACONIC_MONTH - 1.0 / MOON_ANOMALISTIC_MON);
-    float u = nu + omega;
-
-    float3 p = float3(sin(u), 0.0, -cos(u)) * r;
-    float si, ci;
-    sincos(MOON_INCLINATION_EC, si, ci);
-    p = float3(p.x * ci, p.x * si, p.z);
-
-    float Omega = MOON_ASC_NODE_0 - TWO_PI * (simTime / MOON_NODAL_PRECESSION);
-    p = rotProgradeY(p, Omega);
-
-    p = eclipticToEquator(p);
-
-    float earthSpin = earthSpinAngle(simTime);
-    p = rotProgradeY(p, earthSpin);
-
     MoonState s;
-    s.localPos = view(p);
-    s.spinAngle = wrap2Pi(M + omega + Omega + earthSpin + PI);
+    s.localPos = moonState.xyz;
+    s.spinAngle = moonState.w;
     return s;
 }
 
@@ -251,9 +215,7 @@ float3 sunDir() {
     float3 s = float3(sin(sunEclLon), 0.0, -cos(sunEclLon));
 
     s = eclipticToEquator(s);
-
     s = rotProgradeY(s, earthSpinAngle(simTime));
-
     s = normalize(fromEarthLocal(s));
 
     float lock = smoothstep(1.5, 4.0, cameraZoom);
@@ -358,7 +320,7 @@ V vs(uint id : SV_VertexID) {
         n = view(n);
     }
 
-    world.z += PLANET_CENTER.z;
+    world += PLANET_CENTER;
 
     float aspect = resolution.x / max(resolution.y, 1.0);
     V o;
@@ -399,7 +361,8 @@ float2 hash22(float2 p) {
 float3 skyDir(float2 uv) {
     float aspect = resolution.x / max(resolution.y, 1.0);
     float2 screen = float2((uv.x - 0.5) * aspect, 0.5 - uv.y) * (2.0 * GOES_TAN_HALF_FOV / cameraZoom);
-    float3 d = invView(normalize(float3(screen, 1.0))); // stars turn with the camera
+    float3 ray = normalize(float3(screen, 1.0));
+    float3 d = ray.x * skyRight.xyz + ray.y * skyUp.xyz + ray.z * skyForward.xyz; // stars turn with the camera
     float s, c;
     sincos(SKY_ROLL, s, c);
     d.xy = float2(c * d.x - s * d.y, s * d.x + c * d.y);
@@ -1614,7 +1577,7 @@ float4 ps(V i) : SV_Target {
     float3 normal = normalize(i.normal);
     if (i.body == 1) {
         float3 rock = moonMap.Sample(smooth, i.uv).rgb;
-        float orbit = MOON_ORBIT_OFFSET - (time * TIME_SCALE) * MOON_SPEED;
+        //float orbit = MOON_ORBIT_OFFSET - (time * TIME_SCALE) * MOON_SPEED;
 
         MoonState moon = evaluateMoon();
         float lon = (i.uv.x - 0.5) * 2.0 * PI + moon.spinAngle;
