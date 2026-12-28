@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "renderer.h"
+#include "maptiles.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -31,8 +32,9 @@ struct Constants {
     float time, width, height, exposure;
     float hdrPeakRatio, scRgbScale, isHdr, encodeSrgb;
     float lutSliceW, deltaTime, resetAurora, satelliteView;
+    float cameraYaw, cameraPitch, cameraZoom, padding;
 };
-static_assert(sizeof(Constants) == 48);
+static_assert(sizeof(Constants) == 64);
 
 void Check(HRESULT hr, const std::string& what) {
     if (FAILED(hr)) {
@@ -158,6 +160,10 @@ private:
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11RenderTargetView> backRtv;
+    std::unique_ptr<MapOverlay> map;
+    float mapScale = 1.0f;
+    bool mapSrgb = false;
+    float mapWidth = 0.0f, mapHeight = 0.0f;
     ComPtr<ID3D11DepthStencilView> dsv;
     Target scene, bloomA, bloomB;
     ComPtr<ID3D11Texture2D> sceneSamples;
@@ -245,6 +251,10 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     ComPtr<ID3D11Texture2D> backBuffer;
     Check(swap->GetBuffer(0, IID_PPV_ARGS(&backBuffer)), "GetBuffer");
     Check(device->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv), "CreateRenderTargetView");
+    mapWidth = static_cast<float>(config.width);
+    mapHeight = static_cast<float>(config.height);
+    if (!config.mapApiKey.empty()) map = std::make_unique<MapOverlay>(device.Get(), config.mapApiKey,
+                                                                     config.rootDir / "assets" / "maptiler_logo.png");
 
     D3D11_TEXTURE2D_DESC dd{};
     dd.Width = config.width;
@@ -386,6 +396,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     constants.width = static_cast<float>(config.width);
     constants.height = static_cast<float>(config.height);
     constants.exposure = 1.0f;
+    constants.cameraZoom = 1.0f;
     constants.satelliteView = config.satelliteView ? 1.0f : 0.0f;
     constants.hdrPeakRatio = hdrActive
         ? static_cast<float>(std::max(1.01654, effectiveMax / std::max(paperWhite, 80.0)))
@@ -393,6 +404,8 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     constants.scRgbScale = hdrActive ? static_cast<float>(paperWhite / 80.0) : 1.0f;
     constants.isHdr = hdrActive ? 1.0f : 0.0f;
     constants.encodeSrgb = swapIsFloat ? 0.0f : 1.0f;
+    mapScale = constants.scRgbScale;
+    mapSrgb = !swapIsFloat;
 
     mainViewport = {0, 0, float(config.width), float(config.height), 0, 1};
     bloomViewport = {0, 0, float(bloomWidth), float(bloomHeight), 0, 1};
@@ -459,6 +472,9 @@ void D3D11Renderer::Render(const FrameState& frame) {
     hasPrevFrame = true;
     constants.time = frame.time;
     constants.exposure = frame.exposure;
+    constants.cameraYaw = frame.cameraYaw;
+    constants.cameraPitch = frame.cameraPitch;
+    constants.cameraZoom = frame.zoom;
     constants.deltaTime = dt;
     constants.resetAurora = firstFrame ? 1.0f : 0.0f;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
@@ -531,6 +547,8 @@ void D3D11Renderer::Render(const FrameState& frame) {
     Fullscreen(toneMapPs);
     SetSrv(6, nullptr);
     SetSrv(7, nullptr);
+
+    if (map) map->Draw(context.Get(), backRtv.Get(), frame, mapWidth, mapHeight, mapScale, mapSrgb);
 
     Check(swap->Present(1, 0), "Present");
 }

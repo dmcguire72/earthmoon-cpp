@@ -12,11 +12,15 @@ struct RendererConfig {
     double paperWhite = 203.0;
     double peakNits = 0.0;
     bool satelliteView = true; // GOES-19 emulation
+    std::string mapApiKey;      // empty = no close-up imagery
 };
 
 struct FrameState {
     float time = 0.0f;
     float exposure = 1.0f;
+    float cameraYaw = 0.0f;
+    float cameraPitch = 0.0f;
+    float zoom = 1.0f;        // 1 = full disk
 };
 
 class Renderer {

@@ -10,6 +10,9 @@ cbuffer C : register(b0) {
     float deltaTime;
     float resetAurora;
     float satelliteView;
+    float cameraYaw;
+    float cameraPitch;
+    float cameraZoom;
 };
 Texture2D earthMap : register(t0);
 Texture2D moonMap : register(t1);
@@ -28,46 +31,75 @@ SamplerState smooth : register(s0);
 SamplerState lutSampler : register(s1);
 
 static const float PI = 3.14159265;
+static const float TWO_PI = 2.0 * PI;
 static const uint SLICES = 96, STACKS = 48;
+
+static const float DAY_IN_SECOND = 86400.0;
+static const float TIME_SCALE = DAY_IN_SECOND / 2;
 
 static const float BUMPINESS = 1.35;
 
 static const float WORLD_TO_KM = 4900.769;
-static const float MOON_RADIUS = 1737.4 / WORLD_TO_KM;
+
 static const float SUN_E_OVER_PI = 2.2;
 
-static const float ATMOS_THICKNESS = 1.0;   // 1 = physical, ~127 km shell
-static const float RAYLEIGH_SCALE_HEIGHT = 0.0016324 * ATMOS_THICKNESS; // 8.0 km
-static const float MIE_SCALE_HEIGHT = 0.00024486 * ATMOS_THICKNESS;     // 1.2 km
-
-static const float3 PLANET_CENTER = float3(0.0, 0.0, 5.0);
-static const float3 SUN_DIR = float3(-0.96225045, 0.19245009, -0.19245009);
-
-static const float3 BETA_R = float3(25.09, 59.46, 148.62);
-static const float BETA_M_SCA = 19.59;
-static const float BETA_M_EXT = 20.62;
-static const float3 BETA_O = float3(3.19, 9.22, 0.417);
+//    0.0      = march equinox   (~mar 20, declination   0°)
+//    0.5 * PI = june solstice   (~jun 21, declination +23.44°)
+//    PI       = sept equinox    (~sep 22, declination   0°)
+//    1.5 * PI = dec solstice    (~dec 21, declination -23.44°)
+static const float SUN_ECL_LON_0 = 1.5 * PI + 7.0 * PI / 182.15; // late dec
 
 static const float EARTH_FLATTENING = 1.0 / 298.257223563;
 static const float EARTH_EQ_RADIUS = 6378.137 / WORLD_TO_KM;
 static const float EARTH_POLAR_RADIUS = EARTH_EQ_RADIUS * (1.0 - EARTH_FLATTENING);
 static const float EARTH_E2 = EARTH_FLATTENING * (2.0 - EARTH_FLATTENING);
+static const float EARTH_LON_OFFSET = 75.2 * PI / 180.0;
+static const float EARTH_OBLIQUITY       = 23.439 * PI / 180.0;
+static const float EARTH_SIDEREAL_DAY    = 86164.0905;
+static const float EARTH_TROPICAL_YEAR = 365.2422 * 86400.0; // equinox -> equinox
+static const float EARTH_ORBIT_ECC     = 0.0167;
+static const float EARTH_PERIHELION_L  = 283.0 * PI / 180.0; // ~Jan 3 ecliptic longitude
+static const float EARTH_SPIN_0  = -SUN_ECL_LON_0;              // solar noon facing camera at t = 0
+
+static const float MOON_RADIUS = 1737.4 / WORLD_TO_KM;
+static const float MOON_ORBIT_RADIUS = 384400.0 / WORLD_TO_KM; // 78.4367
+static const float MOON_SEMIMAJOR_AXIS   = 384400.0 / WORLD_TO_KM;
+static const float MOON_ECCENTRICITY     = 0.0549;
+static const float MOON_INCLINATION_EC   = 5.145 * PI / 180.0;
+static const float MOON_SPEED = TWO_PI / 89428.3;
+static const float MOON_ORBIT_OFFSET = 0.0;
+static const float MOON_ANOMALISTIC_MON  = 27.55455 * 86400.0;
+static const float MOON_DRACONIC_MONTH   = 27.21222 * 86400.0;
+static const float MOON_NODAL_PRECESSION = 6793.48  * 86400.0;
+static const float MOON_MEAN_ANOMALY_0   = 0.0;
+static const float MOON_ARG_PERIGEE_0    = 0.0;
+static const float MOON_ASC_NODE_0       = 0.0;
+
+static const float CAMERA_DIST = 8.6035;
+static const float3 PLANET_CENTER = float3(0.0, 0.0, CAMERA_DIST);
+static const float Z_NEAR = 1.0;
+static const float Z_FAR = 145.0 + CAMERA_DIST;
+
+static const float GOES_HALF_FOV_RAD = 0.151872;
+static const float GOES_TAN_HALF_FOV = tan(GOES_HALF_FOV_RAD); // ~0.153050
+static const float GOES_FOCAL = 1.0 / GOES_TAN_HALF_FOV;       // ~6.53380
+
+static const float BETA_M_SCA = 19.59;
+static const float BETA_M_EXT = 20.62;
+static const float3 BETA_R = float3(25.09, 59.46, 148.62);
+static const float3 BETA_O = float3(3.19, 9.22, 0.417);
+
+static const float ATMOS_THICKNESS = 1.0;   // 1 = physical, ~127 km shell
 static const float ATMOS_HEIGHT = 0.026 * ATMOS_THICKNESS;
+static const float RAYLEIGH_SCALE_HEIGHT = 0.0016324 * ATMOS_THICKNESS; // 8.0 km
+static const float MIE_SCALE_HEIGHT = 0.00024486 * ATMOS_THICKNESS;     // 1.2 km
+
 static const float3 GROUND_RADII = float3(EARTH_EQ_RADIUS, EARTH_POLAR_RADIUS, EARTH_EQ_RADIUS);
 static const float3 ATMOS_RADII = GROUND_RADII + ATMOS_HEIGHT;
 
-static const float3 SUN_LUT_SIZE = float3(512.0, 128.0, 8.0);
 static const float LUT_RC_MIN = (EARTH_POLAR_RADIUS * EARTH_POLAR_RADIUS) / EARTH_EQ_RADIUS;
 static const float LUT_RC_MAX = (EARTH_EQ_RADIUS * EARTH_EQ_RADIUS) / EARTH_POLAR_RADIUS;
-
-static const float SKY_BRIGHTNESS = 1.0;
-// how strong the atmosphere colors things behind it: 0 = dims, 1 = physical.
-static const float LIMB_TINT = 0.15;
-// How many stops of extra exposure the Milky Way needs.
-static const float SKY_STOPS = 8.0;
-static const float SKY_YAW = 0.45;    // puts the galactic core left of Earth
-static const float SKY_PITCH = 0.0;
-static const float SKY_ROLL = -0.35;
+static const float3 SUN_LUT_SIZE = float3(512.0, 128.0, 8.0);
 
 static const float3 ABI_PSF_X = float3(0.0923, 0.0896, 0.0872);
 static const float3 ABI_PSF_Y = float3(0.0751, 0.0721, 0.0695);
@@ -75,7 +107,6 @@ static const float3 ABI_SCATTER = float3(0.0093, 0.0125, 0.0172);
 static const float3 ABI_NOISE_FLOOR = float3(8.46e-7, 2.12e-7, 1.84e-7);
 static const float3 ABI_NOISE_SLOPE = float3(3.90e-6, 9.79e-7, 8.47e-7);
 
-static const float3 GM_NORTH_BODY = float3(-0.151876, 0.987275, -0.047130);
 static const float AURORA_ALT_SCALE = 1.0;
 static const float AURORA_MIN_KM = 82.0;
 static const float AURORA_MAX_KM = 275.0;
@@ -83,14 +114,25 @@ static const float AURORA_REF_KM = 110.0;
 static const float AURORA_MIN_ALT = (AURORA_MIN_KM * AURORA_ALT_SCALE) / WORLD_TO_KM;
 static const float AURORA_MAX_ALT = (AURORA_MAX_KM * AURORA_ALT_SCALE) / WORLD_TO_KM;
 static const float AURORA_REF_R = EARTH_EQ_RADIUS + (AURORA_REF_KM * AURORA_ALT_SCALE) / WORLD_TO_KM;
+static const float AURORA_MAX_COLAT = 55.0 * PI / 180.0;
 static const float3 AURORA_MIN_RADII = GROUND_RADII + AURORA_MIN_ALT;
 static const float3 AURORA_MAX_RADII = GROUND_RADII + AURORA_MAX_ALT;
-static const float AURORA_MAX_COLAT = 55.0 * PI / 180.0;
+
+static const float3 GM_NORTH_BODY = float3(-0.151876, 0.987275, -0.047130);
 
 static const float3 AURORA_COL_5577 = float3(0.288, 1.000, 0.000);
 static const float3 AURORA_COL_6300 = float3(1.000, 0.000, 0.060);
 static const float3 AURORA_COL_N2_BORDER = float3(0.580, 0.030, 0.720);
 static const float3 AURORA_COL_SUNLIT = float3(0.180, 0.050, 1.000);
+
+static const float SKY_BRIGHTNESS = 1.0;
+// how strong the atmosphere colors things behind it: 0 = dims, 1 = physical.
+static const float LIMB_TINT = 0.15;
+// How many stops of extra exposure the Milky Way needs.
+static const float SKY_STOPS = 8.0;
+static const float SKY_YAW = 0.45;
+static const float SKY_PITCH = 0.0;
+static const float SKY_ROLL = -0.35;
 
 struct V {
     float4 pos : SV_Position;
@@ -100,10 +142,21 @@ struct V {
     nointerpolation uint body : BODY;   // 0 = Earth, 1 = Moon, 2 = atmosphere
 };
 
+struct MoonState {
+    float3 localPos;
+    float  spinAngle;
+};
+
 struct AtmosOut {
     float4 color : SV_Target0;
     float4 trans : SV_Target1;
 };
+
+float3 rotProgradeY(float3 v, float a) {
+    float s, c;
+    sincos(a, s, c);
+    return float3(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
+}
 
 float3 roll(float3 v, float a) {
     float s, c;
@@ -113,22 +166,103 @@ float3 roll(float3 v, float a) {
 
 float3 view(float3 v) {
     float s, c;
-    sincos(0.3, s, c);
+    sincos(cameraYaw, s, c);
+    v = float3(c * v.x + s * v.z, v.y, c * v.z - s * v.x);
+    sincos(cameraPitch, s, c);
     return float3(v.x, c * v.y + s * v.z, c * v.z - s * v.y);
 }
 
 float3 invView(float3 v) {
     float s, c;
-    sincos(0.3, s, c);
-    return float3(v.x, c * v.y - s * v.z, c * v.z + s * v.y);
+    sincos(cameraPitch, s, c);
+    v = float3(v.x, c * v.y - s * v.z, c * v.z + s * v.y);
+    sincos(cameraYaw, s, c);
+    return float3(c * v.x - s * v.z, v.y, c * v.z + s * v.x);
 }
 
-float3 fromEarthLocal(float3 v) {
-    return view(roll(v, -0.41));
+float3 fromEarthLocal(float3 v) { return view(roll(v, 0.0)); }
+float3 toEarthLocal(float3 v)   { return roll(invView(v), 0.0); }
+
+float wrap2Pi(float a) {
+    return frac(a / TWO_PI) * TWO_PI;
 }
 
-float3 toEarthLocal(float3 v) {
-    return roll(invView(v), 0.41);
+float3 eclipticToEquator(float3 v) {
+    float se, ce;
+    sincos(EARTH_OBLIQUITY, se, ce);
+    return float3(ce * v.x - se * v.y, se * v.x + ce * v.y, v.z);
+}
+
+float earthSpinAngle(float simTime) {
+    return wrap2Pi(EARTH_SPIN_0 - TWO_PI * (simTime / EARTH_SIDEREAL_DAY));
+}
+
+MoonState evaluateMoon() {
+    float simTime = time * TIME_SCALE;
+
+    float M = wrap2Pi(MOON_MEAN_ANOMALY_0 + TWO_PI * (simTime / MOON_ANOMALISTIC_MON));
+
+    float E = M + MOON_ECCENTRICITY * sin(M);
+    [unroll] for (int k = 0; k < 4; ++k) {
+        E -= (E - MOON_ECCENTRICITY * sin(E) - M) / (1.0 - MOON_ECCENTRICITY * cos(E));
+    }
+
+    float cosE = cos(E);
+    float sinE = sin(E);
+    float r = MOON_SEMIMAJOR_AXIS * (1.0 - MOON_ECCENTRICITY * cosE);
+    float nu = atan2(sqrt(1.0 - MOON_ECCENTRICITY * MOON_ECCENTRICITY) * sinE,
+                     cosE - MOON_ECCENTRICITY);
+
+    float omega = MOON_ARG_PERIGEE_0 + TWO_PI * simTime *
+                  (1.0 / MOON_DRACONIC_MONTH - 1.0 / MOON_ANOMALISTIC_MON);
+    float u = nu + omega;
+
+    float3 p = float3(sin(u), 0.0, -cos(u)) * r;
+    float si, ci;
+    sincos(MOON_INCLINATION_EC, si, ci);
+    p = float3(p.x * ci, p.x * si, p.z);
+
+    float Omega = MOON_ASC_NODE_0 - TWO_PI * (simTime / MOON_NODAL_PRECESSION);
+    p = rotProgradeY(p, Omega);
+
+    p = eclipticToEquator(p);
+
+    float earthSpin = earthSpinAngle(simTime);
+    p = rotProgradeY(p, earthSpin);
+
+    MoonState s;
+    s.localPos = view(p);
+    s.spinAngle = wrap2Pi(M + omega + Omega + earthSpin + PI);
+    return s;
+}
+
+float3 sunDir() {
+    float simTime = time * TIME_SCALE;
+
+    float M = wrap2Pi(SUN_ECL_LON_0 - EARTH_PERIHELION_L + TWO_PI * (simTime / EARTH_TROPICAL_YEAR));
+    float E = M + EARTH_ORBIT_ECC * sin(M);
+    [unroll] for (int k = 0; k < 2; ++k) {
+        E -= (E - EARTH_ORBIT_ECC * sin(E) - M) / (1.0 - EARTH_ORBIT_ECC * cos(E));
+    }
+    float nu = atan2(sqrt(1.0 - EARTH_ORBIT_ECC * EARTH_ORBIT_ECC) * sin(E),
+                     cos(E) - EARTH_ORBIT_ECC);
+
+    float sunEclLon = EARTH_PERIHELION_L + nu;
+    float3 s = float3(sin(sunEclLon), 0.0, -cos(sunEclLon));
+
+    s = eclipticToEquator(s);
+
+    s = rotProgradeY(s, earthSpinAngle(simTime));
+
+    s = normalize(fromEarthLocal(s));
+
+    float lock = smoothstep(1.5, 4.0, cameraZoom);
+    float3 day = normalize(float3(-0.4, 0.3, -0.87));
+    float3 axis = cross(s, day);
+    float axisLength = length(axis);
+    axis = axisLength > 1e-4 ? axis / axisLength : normalize(cross(day, float3(0.0, 1.0, 0.0)));
+    float angle = acos(clamp(dot(s, day), -1.0, 1.0)) * lock;
+    return s * cos(angle) + cross(axis, s) * sin(angle);
 }
 
 float3 geodeticSurfacePoint(float lat, float lon) {
@@ -201,29 +335,37 @@ V vs(uint id : SV_VertexID) {
     uint tile = (id % perSphere) / 6;
 
     float2 uv = (float2(tile % SLICES, tile / SLICES) + corner[id % 6]) / float2(SLICES, STACKS);
-    float lon = (uv.x - 0.5) * 2 * PI;
+    float baseLon = (uv.x - 0.5) * 2.0 * PI;
     float lat = (0.5 - uv.y) * PI;
 
-    float orbit = time * 0.12 + 1.0;
-    lon += (body == 1) ? orbit + PI : time * 0.3;
-
-    float3 n = float3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
+    float3 n;
     float3 world;
     if (body == 0) {
+        float lon = baseLon + EARTH_LON_OFFSET;
+        n = float3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
         world = fromEarthLocal(geodeticSurfacePoint(lat, lon));
         n = fromEarthLocal(n);
     } else if (body == 2) {
+        float lon = baseLon + EARTH_LON_OFFSET;
+        n = float3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
         world = fromEarthLocal(n * (max(ATMOS_RADII, AURORA_MAX_RADII) + 0.002));
         n = fromEarthLocal(n);
     } else {
-        world = view(n * MOON_RADIUS + float3(sin(orbit), 0, -cos(orbit)) * 2.6);
+        MoonState moon = evaluateMoon();
+        float lon = baseLon + moon.spinAngle;
+        n = float3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
+        world = moon.localPos + view(n * MOON_RADIUS);
         n = view(n);
     }
 
-    world.z += 5;
+    world.z += PLANET_CENTER.z;
 
+    float aspect = resolution.x / max(resolution.y, 1.0);
     V o;
-    o.pos = float4(world.x * SHADER_X_SCALE, world.y * 2, (world.z - 1) * 20.0 / 19.0, world.z);
+    o.pos = float4(world.x * (GOES_FOCAL * cameraZoom / aspect),
+                world.y * GOES_FOCAL * cameraZoom,
+                (world.z - Z_NEAR) * Z_FAR / (Z_FAR - Z_NEAR),
+                world.z);
     o.normal = n;
     o.uv = uv;
     o.worldPos = world;
@@ -254,9 +396,10 @@ float2 hash22(float2 p) {
     return float2(hash21(p + float2(17.1, 9.2)), hash21(p + float2(43.7, 31.8)));
 }
 
-float3 milkyWay(float2 uv) {
-    float3 d = normalize(float3((uv.x - 0.5) * resolution.x / resolution.y,
-                                0.5 - uv.y, 1.0));
+float3 skyDir(float2 uv) {
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    float2 screen = float2((uv.x - 0.5) * aspect, 0.5 - uv.y) * (2.0 * GOES_TAN_HALF_FOV / cameraZoom);
+    float3 d = invView(normalize(float3(screen, 1.0))); // stars turn with the camera
     float s, c;
     sincos(SKY_ROLL, s, c);
     d.xy = float2(c * d.x - s * d.y, s * d.x + c * d.y);
@@ -264,7 +407,10 @@ float3 milkyWay(float2 uv) {
     d.yz = float2(c * d.y + s * d.z, c * d.z - s * d.y);
     sincos(SKY_YAW, s, c);
     d.xz = float2(c * d.x + s * d.z, c * d.z - s * d.x);
+    return d;
+}
 
+float3 milkyWay(float3 d) {
     float2 skyUv = float2(0.5 - atan2(d.x, d.z) / (2.0 * PI),
                           acos(clamp(d.y, -1.0, 1.0)) / PI);
 
@@ -272,33 +418,94 @@ float3 milkyWay(float2 uv) {
     return color * SKY_BRIGHTNESS * exp2(-SKY_STOPS);
 }
 
+float starHash(float3 p) {
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+float2 starHash2(float3 p) {
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return frac((p.xx + p.yz) * p.zy);
+}
+
+void cubeFaceCoord(float3 d, out float face, out float2 st) {
+    float3 a = abs(d);
+    float2 uv;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = (d.x >= 0.0) ? 0.0 : 1.0;
+        uv = float2(d.z, d.y) / a.x;
+    } else if (a.y >= a.x && a.y >= a.z) {
+        face = (d.y >= 0.0) ? 2.0 : 3.0;
+        uv = float2(d.x, d.z) / a.y;
+    } else {
+        face = (d.z >= 0.0) ? 4.0 : 5.0;
+        uv = float2(d.x, d.y) / a.z;
+    }
+    st = atan(uv) * (4.0 / PI);
+}
+
+float3 cubeFaceDir(float face, float2 st) {
+    float2 t = tan(st * (PI * 0.25));
+    if (face < 0.5) return normalize(float3( 1.0, t.y, t.x));
+    if (face < 1.5) return normalize(float3(-1.0, t.y, t.x));
+    if (face < 2.5) return normalize(float3(t.x,  1.0, t.y));
+    if (face < 3.5) return normalize(float3(t.x, -1.0, t.y));
+    if (face < 4.5) return normalize(float3(t.x, t.y,  1.0));
+    return normalize(float3(t.x, t.y, -1.0));
+}
+
+float3 starLayer(float3 d, float face, float2 st, float pxPerRad, float gridN,
+                 float pad, float rMin, float rMax, float coreInner, float fadeWidth,
+                 float chanceMin, float chanceMax,
+                 float brightMin, float brightMax, float brightPow,
+                 float3 tintCool, float3 tintWarm, float seed) {
+    float2 grid = st * gridN;
+    float2 cell = clamp(floor(grid), -gridN, gridN - 1.0);
+    float3 id = float3(cell, face + 1.0 + seed * 16.0);
+
+    float chance = smoothstep(chanceMin, chanceMax, starHash(id));
+    if (chance <= 0.0) {
+        return float3(0.0, 0.0, 0.0);
+    }
+
+    float2 center = pad + starHash2(id + 3.7) * (1.0 - 2.0 * pad);
+    float3 starDir = cubeFaceDir(face, (cell + center) / gridN);
+
+    float distPx = length(d - starDir) * pxPerRad;
+    float radius = lerp(rMin, rMax, starHash(id + 71.3));
+    float core = 1.0 - smoothstep(radius * coreInner, radius + fadeWidth, distPx);
+    float3 tint = lerp(tintCool, tintWarm, starHash(id + 19.4));
+    float bright = lerp(brightMin, brightMax, pow(max(starHash(id + 28.1), 1e-6), brightPow));
+    return tint * core * chance * bright;
+}
+
 float4 skyPs(SkyV i) : SV_Target {
-    float2 pixel = i.uv * resolution;
+    float3 d = skyDir(i.uv);
+    float face;
+    float2 st;
+    cubeFaceCoord(d, face, st);
 
-    float2 cellA = floor(pixel / 8.0);
-    float2 localA = frac(pixel / 8.0);
-    float seedA = hash21(cellA);
-    float2 centerA = 0.12 + hash22(cellA + 3.7) * 0.76;
-    float distanceA = length((localA - centerA) * 8.0);
-    float radiusA = lerp(0.48, 1.12, hash21(cellA + 71.3));
-    float chanceA = smoothstep(0.93, 0.995, seedA);
-    float coreA = 1.0 - smoothstep(radiusA * 0.42, radiusA + 0.55, distanceA);
-    float3 tintA = lerp(float3(0.70, 0.80, 1.0), float3(1.0, 0.91, 0.77), hash21(cellA + 19.4));
-    float3 stars = tintA * coreA * chanceA * lerp(0.005, 0.08, pow(hash21(cellA + 28.1), 3.0));
+    float pxPerRad = max(resolution.y, 1.0) * cameraZoom / (2.0 * GOES_TAN_HALF_FOV);
 
-    float2 cellB = floor(pixel / 25.0);
-    float2 localB = frac(pixel / 25.0);
-    float seedB = hash21(cellB + 101.7);
-    float2 centerB = 0.14 + hash22(cellB + 81.2) * 0.72;
-    float distanceB = length((localB - centerB) * 25.0);
-    float radiusB = lerp(1.0, 1.8, hash21(cellB + 56.8));
-    float chanceB = smoothstep(0.982, 0.999, seedB);
-    float coreB = 1.0 - smoothstep(radiusB * 0.35, radiusB + 0.8, distanceB);
-    float3 tintB = lerp(float3(0.72, 0.84, 1.0), float3(1.0, 0.88, 0.70), hash21(cellB + 33.9));
+    float3 stars = starLayer(
+        d, face, st, pxPerRad, 346.0,
+        0.30, 0.48, 1.12, 0.42, 0.55,
+        0.93, 0.995,
+        0.005, 0.08, 3.0,
+        float3(0.70, 0.80, 1.0), float3(1.0, 0.91, 0.77), 0.0
+    );
 
-    stars += tintB * coreB * chanceB * lerp(0.02, 1.5, pow(hash21(cellB + 12.3), 4.0));
+    stars += starLayer(
+        d, face, st, pxPerRad, 111.0,
+        0.16, 1.0, 1.8, 0.35, 0.8,
+        0.982, 0.999,
+        0.02, 1.5, 4.0,
+        float3(0.72, 0.84, 1.0), float3(1.0, 0.88, 0.70), 1.0
+    );
 
-    return float4(milkyWay(i.uv) + stars, 1.0);
+    return float4(milkyWay(d) + stars, 1.0);
 }
 
 bool rayEllipsoid(float3 origin, float3 direction, float3 radii, out float nearT, out float farT) {
@@ -463,7 +670,7 @@ float miePhase(float cosine) {
 
 void geomagneticFrame(float3 sunDir, out float3 mLocal, out float3 mltNoon, out float3 mltDusk) {
     float s, c;
-    sincos(time * 0.3, s, c);
+    sincos(EARTH_LON_OFFSET, s, c);
     mLocal = normalize(float3(
         GM_NORTH_BODY.x * c - GM_NORTH_BODY.z * s,
         GM_NORTH_BODY.y,
@@ -835,11 +1042,12 @@ float3 viewRayFromPixel(float4 pixelPosition) {
         1.0 - (pixelPosition.y / max(resolution.y, 1.0)) * 2.0
     );
     float aspect = resolution.x / max(resolution.y, 1.0);
-    return normalize(float3(ndc.x * aspect * 0.5, ndc.y * 0.5, 1.0));
+    float tanHalfFov = GOES_TAN_HALF_FOV / cameraZoom;
+    return normalize(float3(ndc.x * aspect * tanHalfFov, ndc.y * tanHalfFov, 1.0));
 }
 
 void earthFrameFromUv(float2 uv, out float3 normal, out float3 east, out float3 south, out float3 surfacePosition) {
-    float lon = (uv.x - 0.5) * 2.0 * PI + time * 0.3;
+    float lon = (uv.x - 0.5) * 2.0 * PI + EARTH_LON_OFFSET;
     float lat = (0.5 - uv.y) * PI;
 
     normal = float3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
@@ -870,7 +1078,7 @@ float solarDiskIrradiance(float surfaceCosine, float angularRadius) {
 }
 
 AtmosOut atmosPs(V i) {
-    return atmosphereScattering(viewRayFromPixel(i.pos), SUN_DIR, i.pos.xy);
+    return atmosphereScattering(viewRayFromPixel(i.pos), sunDir(), i.pos.xy);
 }
 
 float3 earthShadowOnMoon(float3 moonPos, float3 sunDir) {
@@ -936,15 +1144,480 @@ float lunarLambertWeight(float phaseRad) {
     return lerp(L[idx], L[idx + 1], fracG);
 }
 
+// geographic frame for clouds: x = 90E, y = north pole, z = 0E.
+struct Storm {
+    float lat, lon;       // genesis point, degrees (annual mean latitude for kind 1)
+    float radius;         // km
+    float life;           // days
+    float east, north;    // initial drift, m/s
+    float turn;           // change in eastward drift over the lifetime, m/s
+    float swing;          // seasonal latitude migration, degrees (+ is north in august)
+    float kind;           // 0 = mid-latitude cyclone, 1 = thunderstorm cluster, 2 = tropical cyclone
+    float season;         // kind 2: basin 1-7 (Atlantic, east Pacific, west Pacific, north indian,
+};                        // south-west Indian, Australian, south Pacific) else 0 = all year.
+
+#define STORM_COUNT 92
+static const Storm STORMS[STORM_COUNT] = {
+    // North Pacific and North America
+    { 40, -160, 1600, 5.0, 11, 3, 0, 0, 0, 0 }, { 47, -138, 1400, 4.0,  9, 3, 0, 0, 0, 0 },
+    { 40,  -95, 1200, 4.0, 12, 2, 0, 0, 0, 0 },
+    // North Atlantic
+    { 40,  -65, 1500, 4.5, 13, 4, 0, 0, 0, 0 }, { 52,  -35, 1800, 5.0,  8, 2, 0, 0, 0, 0 },
+    // Southern Ocean
+    { -48, -150, 1500, 4.5, 12, -2, 0, 0, 0, 0 }, { -55, -115, 1700, 5.0, 11, -2, 0, 0, 0, 0 },
+    { -46,  -85, 1300, 4.0, 13, -2, 0, 0, 0, 0 }, { -56,  -50, 1600, 5.0, 12, -1, 0, 0, 0, 0 },
+    { -47,  -20, 1400, 4.5, 12, -2, 0, 0, 0, 0 }, { -58,   10, 1500, 5.0, 10, -1, 0, 0, 0, 0 },
+    // Amazon and South Atlantic convergence zone
+    {  -3,  -65, 380, 0.50, -4, 0, 0, 10, 1, 0 }, {  -6,  -55, 450, 0.60, -3, 0, 0, 10, 1, 0 },
+    {  -8,  -62, 300, 0.40, -3, 0, 0, 11, 1, 0 }, { -11,  -47, 420, 0.55, -2, -1, 0, 10, 1, 0 },
+    {   1,  -72, 320, 0.45, -3, 0, 0,  7, 1, 0 }, { -18,  -38, 500, 0.70,  2, -1, 0,  7, 1, 0 },
+    // Intertropical convergence zone and South Pacific
+    {   9, -135, 350, 0.60, -6, 0, 0,  3, 1, 0 }, {  10, -108, 300, 0.45, -6, 0, 0,  4, 1, 0 },
+    {   7,  -88, 260, 0.40, -5, 0, 0,  4, 1, 0 }, {   5,  -28, 330, 0.50, -6, 0, 0,  4, 1, 0 },
+    { -10, -150, 400, 0.65, -4, -1, 0, 3, 1, 0 },
+    // North American summer thunderstorms
+    {  27, -106, 300, 0.35, -3, 1, 0, 0, 1, -1 }, {  32,  -84, 320, 0.40,  4, 1, 0, 0, 1, -1 },
+    {  40,  -97, 400, 0.50,  7, 0, 0, 0, 1, -1 },
+    // Atlantic tropical cyclones: westward in the trades, then recurving
+    { 13, -35, 550, 8.0, -7, 3.3, 15, 0, 2, 1 }, { 14, -48, 500, 7.0, -7, 3.3, 15, 0, 2, 1 },
+    { 16, -62, 500, 7.0, -6, 3.0, 14, 0, 2, 1 }, { 20, -87, 450, 5.0, -4, 2.5,  8, 0, 2, 1 },
+    { 27, -68, 500, 6.0, -3, 3.5, 13, 0, 2, 1 },
+    // East Pacific
+    { 13,  -97, 450, 6.0, -5, 1.6, 2, 0, 2, 2 }, { 14, -104, 450, 6.0, -5, 1.4, 2, 0, 2, 2 },
+    { 12, -110, 400, 6.5, -6, 1.2, 1, 0, 2, 2 }, { 15, -116, 400, 5.5, -5, 1.0, 1, 0, 2, 2 },
+    { 13, -125, 400, 6.0, -6, 1.2, 1, 0, 2, 2 },
+    // Europe, Asia and the western North Pacific
+    { 60, -10, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    { 45, 5, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    { 55, 35, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    { 50, 65, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    { 48, 100, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    { 40, 140, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    { 45, 170, 1400, 4.5, 10, 2, 0, 0, 0, 0 },
+    // Southern Ocean, eastern hemisphere
+    { -48, 40, 1500, 4.5, 11, -2, 0, 0, 0, 0 },
+    { -56, 70, 1500, 4.5, 11, -2, 0, 0, 0, 0 },
+    { -47, 100, 1500, 4.5, 11, -2, 0, 0, 0, 0 },
+    { -55, 130, 1500, 4.5, 11, -2, 0, 0, 0, 0 },
+    { -46, 160, 1500, 4.5, 11, -2, 0, 0, 0, 0 },
+    { -55, -178, 1500, 4.5, 11, -2, 0, 0, 0, 0 },
+    // Africa, Indian Ocean, Maritime Continent and western Pacific rain belts
+    { -1, 12, 380, 0.5, -4, 0, 0, 10, 1, 0 },
+    { -4, 22, 380, 0.5, -4, 0, 0, 10, 1, 0 },
+    { -7, 29, 380, 0.5, -4, 0, 0, 11, 1, 0 },
+    { 0, 32, 380, 0.5, -4, 0, 0, 10, 1, 0 },
+    { 2, 4, 380, 0.5, -4, 0, 0, 7, 1, 0 },
+    { -2, 65, 380, 0.5, -4, 0, 0, 8, 1, 0 },
+    { -1, 85, 380, 0.5, -4, 0, 0, 8, 1, 0 },
+    { 0, 103, 380, 0.5, -4, 0, 0, 6, 1, 0 },
+    { -1, 115, 380, 0.5, -4, 0, 0, 6, 1, 0 },
+    { 1, 128, 380, 0.5, -4, 0, 0, 6, 1, 0 },
+    { -3, 141, 380, 0.5, -4, 0, 0, 6, 1, 0 },
+    { 6, 155, 380, 0.5, -4, 0, 0, 3, 1, 0 },
+    { -9, 172, 380, 0.5, -4, 0, 0, 4, 1, 0 },
+    // Summer thunderstorms: -1 = northern summer, -2 = southern summer
+    { 12, 0, 360, 0.45, -3, 0, 0, 0, 1, -1 },
+    { 12, 20, 360, 0.45, -3, 0, 0, 0, 1, -1 },
+    { 22, 80, 360, 0.45, -3, 0, 0, 0, 1, -1 },
+    { 24, 91, 360, 0.45, -3, 0, 0, 0, 1, -1 },
+    { 16, 104, 360, 0.45, -3, 0, 0, 0, 1, -1 },
+    { 30, 113, 360, 0.45, 3, 0, 0, 0, 1, -1 },
+    { 47, 18, 360, 0.45, 3, 0, 0, 0, 1, -1 },
+    { -15, 132, 360, 0.45, -3, 0, 0, 0, 1, -2 },
+    { -26, 28, 360, 0.45, 3, 0, 0, 0, 1, -2 },
+    { -20, 47, 360, 0.45, -3, 0, 0, 0, 1, -2 },
+    // Western North Pacific typhoons
+    { 14, 130, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    { 12, 140, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    { 11, 150, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    { 13, 158, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    { 17, 137, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    { 16, 116, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    { 10, 165, 600, 8.0, -6, 3.2, 14, 0, 2, 3 },
+    // North Indian Ocean
+    { 12, 66, 400, 5.0, -3, 2.5, 4, 0, 2, 4 },
+    { 12, 89, 450, 5.0, -3, 2.5, 4, 0, 2, 4 },
+    // South-west Indian Ocean
+    { -12, 55, 500, 7.0, -4, -2.5, 8, 0, 2, 5 },
+    { -13, 66, 500, 7.0, -4, -2.5, 8, 0, 2, 5 },
+    { -11, 78, 500, 7.0, -4, -2.5, 8, 0, 2, 5 },
+    { -14, 87, 500, 7.0, -4, -2.5, 8, 0, 2, 5 },
+    // Australian region
+    { -13, 97, 450, 6.0, -3, -2, 7, 0, 2, 6 },
+    { -14, 117, 450, 6.0, -3, -2, 7, 0, 2, 6 },
+    { -12, 132, 450, 6.0, -3, -2, 7, 0, 2, 6 },
+    { -15, 151, 450, 6.0, -3, -2, 7, 0, 2, 6 },
+    // South Pacific
+    { -15, 166, 480, 6.0, -2, -3, 9, 0, 2, 7 },
+    { -14, 178, 480, 6.0, -2, -3, 9, 0, 2, 7 },
+    { -15, -167, 480, 6.0, -2, -3, 9, 0, 2, 7 },
+    { -17, -150, 480, 6.0, -2, -3, 9, 0, 2, 7 }
+};
+
+// approximately 1991-2020 climatology.
+static const float TC_PER_MONTH[84] = {
+    0.07, 0.03, 0.03, 0.07, 0.5, 1.0, 1.6, 3.5, 4.6, 2.2, 0.7, 0.1,
+    0.0,  0.0,  0.0,  0.0,  0.5, 1.9, 3.3, 3.8, 3.4, 1.8, 0.3, 0.0,
+    0.3,  0.2,  0.4,  0.6,  1.0, 1.7, 3.8, 5.6, 5.1, 3.6, 2.3, 1.1,
+    0.05, 0.0,  0.05, 0.3,  0.8, 0.5, 0.1, 0.05, 0.2, 1.1, 1.3, 0.6,
+    2.4,  2.2,  1.6,  0.8,  0.3, 0.1, 0.1, 0.1, 0.2, 0.4, 0.9, 1.5,
+    2.6,  2.4,  2.1,  1.2,  0.3, 0.0, 0.0, 0.0, 0.0, 0.2, 0.6, 1.4,
+    1.9,  1.8,  1.7,  0.8,  0.2, 0.05, 0.0, 0.0, 0.05, 0.2, 0.5, 1.0
+};
+static const float TC_SLOTS[7] = { 5.0, 5.0, 7.0, 2.0, 4.0, 4.0, 4.0 };
+static const float YEAR_DAYS = 365.2422;
+
+static const float START_DAY = frac(SUN_ECL_LON_0 / TWO_PI + 79.0 / YEAR_DAYS) * YEAR_DAYS;
+
+float dayOfYear(float simTime) {
+    return frac((START_DAY + simTime / 86400.0) / YEAR_DAYS) * YEAR_DAYS;
+}
+
+float seasonal(float day, float peakDay) {
+    return cos(TWO_PI * (day - peakDay) / YEAR_DAYS);
+}
+
+float genesisChance(int season, float life, float day) {
+    if (season == 0) return 1.0;
+    if (season == -1) return saturate(seasonal(day, 196.0));
+    if (season == -2) return saturate(seasonal(day, 15.0));
+    float m = frac(day / YEAR_DAYS - 0.5 / 12.0) * 12.0; // 0 = mid january
+    int month = (int)m;
+    int next = month == 11 ? 0 : month + 1;
+    int row = (season - 1) * 12;
+    float perMonth = lerp(TC_PER_MONTH[row + month], TC_PER_MONTH[row + next], frac(m));
+    return saturate(perMonth / 30.44 * life / TC_SLOTS[season - 1]);
+}
+
+static const float EARTH_RADIUS_KM = 6371.0;
+static const float WIND_CYCLE = 2.0 * 86400.0; // how long the cloud map is advected before renewal
+
+float stormHash(float3 p) {
+    p = frac(p * 0.1031);
+    p += dot(p, float3(p.z, p.y, p.x) + 31.32);
+    return frac((p.x + p.y) * p.z);
+}
+
+float stormNoise(float3 p) {
+    float3 c = floor(p);
+    float3 f = p - c;
+    f = f * f * (3.0 - 2.0 * f);
+    float x00 = lerp(stormHash(c), stormHash(c + float3(1, 0, 0)), f.x);
+    float x10 = lerp(stormHash(c + float3(0, 1, 0)), stormHash(c + float3(1, 1, 0)), f.x);
+    float x01 = lerp(stormHash(c + float3(0, 0, 1)), stormHash(c + float3(1, 0, 1)), f.x);
+    float x11 = lerp(stormHash(c + float3(0, 1, 1)), stormHash(c + float3(1, 1, 1)), f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+float stormFbm(float3 p) {
+    return 0.533 * stormNoise(p) + 0.267 * stormNoise(p * 2.03) +
+           0.133 * stormNoise(p * 4.01) + 0.067 * stormNoise(p * 8.05);
+}
+
+// cloud structure
+float detailHash(int3 c) {
+    uint h = asuint(c.x) * 1597334673u ^ asuint(c.y) * 3812015801u ^ asuint(c.z) * 2798796415u;
+    h = (h ^ (h >> 16)) * 2246822519u;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+
+float detailNoise(float3 p) {
+    float3 c = floor(p);
+    float3 f = p - c;
+    f = f * f * (3.0 - 2.0 * f);
+    int3 i = int3(c);
+    float x00 = lerp(detailHash(i), detailHash(i + int3(1, 0, 0)), f.x);
+    float x10 = lerp(detailHash(i + int3(0, 1, 0)), detailHash(i + int3(1, 1, 0)), f.x);
+    float x01 = lerp(detailHash(i + int3(0, 0, 1)), detailHash(i + int3(1, 0, 1)), f.x);
+    float x11 = lerp(detailHash(i + int3(0, 1, 1)), detailHash(i + int3(1, 1, 1)), f.x);
+    return lerp(lerp(x00, x10, f.y), lerp(x01, x11, f.y), f.z);
+}
+
+float detailFbm(float3 p, float footprint) {
+    float sum = 0.0;
+    float amplitude = 0.55;
+    [loop] for (int i = 0; i < 7; ++i) {
+        float fade = saturate(2.0 - 4.0 * footprint);
+        if (fade <= 0.0) break;
+        sum += amplitude * fade * (detailNoise(p) - 0.5);
+        // Rotate between octaves to hide the lattice.
+        p = float3(dot(p, float3(0.00, 1.62, 1.22)),
+                   dot(p, float3(-1.62, 0.72, -0.96)),
+                   dot(p, float3(-1.22, -0.96, 1.28))) + 17.3;
+        footprint *= 2.03;
+        amplitude *= 0.6;
+    }
+    return sum;
+}
+
+float3 geoVector(float lat, float lon) {
+    return float3(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
+}
+
+float3 rotateAbout(float3 v, float3 axis, float angle) {
+    float s = sin(angle);
+    float c = cos(angle);
+    return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (1.0 - c));
+}
+
+float zonalWind(float lat, float northWinter) {
+    float d = lat * 180.0 / PI;
+    float trades = -6.0 * exp(-pow(d / 20.0, 2.0));
+    float winter = d >= 0.0 ? northWinter : -northWinter;
+    float westerlies = (11.0 + 2.0 * winter) * exp(-pow((abs(d) - 47.0 + 3.0 * winter) / 14.0, 2.0));
+    float polar = -3.0 * smoothstep(60.0, 75.0, abs(d));
+    return trades + westerlies + polar;
+}
+
+float landFraction(float lat, float lon) {
+    float w, h;
+    specMap.GetDimensions(w, h);
+    float2 uv = float2(lon / TWO_PI + 0.5, 0.5 - lat / PI);
+    return 1.0 - specMap.SampleLevel(smooth, uv, log2(max(w / 128.0, 1.0))).r;
+}
+
+float landSurvival(Storm s, float startLat, float startLon, float age) {
+    float exposure = 0.0; // days spent over land
+    float stepDays = age * s.life / 12.0;
+    [unroll] for (int i = 0; i < 12; ++i) {
+        float a = age * (i + 0.5) / 12.0;
+        float travel = a * s.life * 86400.0 * 0.001;
+        float lat = startLat + s.north * travel / EARTH_RADIUS_KM;
+        float lon = startLon + (s.east + 0.5 * s.turn * a) * travel / (EARTH_RADIUS_KM * cos(lat));
+        float land = landFraction(lat, lon);
+        exposure += land * land * stepDays; // the coast should cost much less than inland
+    }
+    float formed = 1.0 - smoothstep(0.35, 0.75, landFraction(startLat, startLon));
+    return formed * exp(-exposure / 0.5);
+}
+
+float3 applyStorms(float3 p, float simTime, float footprint, out float cover, out float tone) {
+    tone = 0.0;
+    float3 q = p;
+    float clear = 1.0;
+    float pLat = asin(clamp(p.y, -1.0, 1.0));
+    float pLon = atan2(p.x, p.z);
+    [loop] for (int k = 0; k < STORM_COUNT; ++k) {
+        Storm s = STORMS[k];
+
+        float reach = (s.radius + (abs(s.east) + abs(s.turn) + abs(s.north)) * s.life * 86.4) /
+                      EARTH_RADIUS_KM + 0.3 + s.swing * PI / 180.0;
+        float home = s.lat * PI / 180.0;
+        if (abs(pLat - home) > reach) continue;
+        float apart = frac((pLon - s.lon * PI / 180.0) / TWO_PI + 0.5) * TWO_PI - PI;
+        float widest = abs(home) + reach;
+        if (widest < 1.3 && abs(apart) * cos(widest) > 1.2 * reach) continue; // CULL
+        float t = simTime / (s.life * 86400.0) + stormHash(float3(k, 3, 7));
+        float generation = floor(t);
+        float age = t - generation;
+        float genesis = dayOfYear(simTime - age * s.life * 86400.0);
+        float chance = genesisChance((int)s.season, s.life, genesis);
+        if (stormHash(float3(k, generation, 5)) >= chance) continue;
+
+        float winter = seasonal(genesis, 15.0) * (s.lat >= 0.0 ? 1.0 : -1.0);
+        float lat = s.lat + 8.0 * (stormHash(float3(k, generation, 1)) - 0.5);
+        if (s.kind < 0.5) lat -= (s.lat >= 0.0 ? 4.0 : -4.0) * (winter - (s.lat >= 0.0 ? 1.0 : -1.0));
+        if (s.kind > 0.5 && s.kind < 1.5) lat += s.swing * seasonal(genesis, 228.0);
+        float lon = s.lon + 20.0 * (stormHash(float3(k, generation, 2)) - 0.5);
+        float startLat = lat * PI / 180.0;
+        float startLon = lon * PI / 180.0;
+        float travel = age * s.life * 86400.0 * 0.001;
+        lat = (lat + s.north * travel / EARTH_RADIUS_KM * 180.0 / PI) * PI / 180.0;
+        lon = lon * PI / 180.0 +
+              (s.east + 0.5 * s.turn * age) * travel / (EARTH_RADIUS_KM * cos(lat));
+
+        float3 centre = geoVector(lat, lon);
+        float radius = s.radius / EARTH_RADIUS_KM;
+        float cosDist = dot(p, centre);
+        if (cosDist < cos(radius)) continue;
+
+        float dist = acos(min(cosDist, 1.0)) / radius; // 0 at centre, 1 at edge
+        float strength = smoothstep(0.0, 0.3, age) * (1.0 - smoothstep(0.65, 1.0, age));
+        float edge = 1.0 - smoothstep(0.75, 1.0, dist);
+        float spin = lat >= 0.0 ? 1.0 : -1.0; // counterclockwise in the north
+        float3 seed = float3(k * 7.3, generation * 3.1, 0.0);
+
+        float3 east = float3(cos(lon), 0.0, -sin(lon));
+        float3 north = cross(centre, east);
+        float3 offset = float3(dot(p, east), dot(p, north), cosDist - 1.0);
+        float ragged = detailFbm(offset * (EARTH_RADIUS_KM / 120.0) + seed, footprint * (EARTH_RADIUS_KM / 120.0));
+        float fine = 0.0;
+        float amount;
+        if (s.kind > 1.5) {
+            strength *= landSurvival(s, startLat, startLon, age);
+            float intensity = stormHash(float3(k, generation, 9)); // upper half become hurricane
+            float twist = spin * strength * (1.0 - dist) * 2.5;
+            q = rotateAbout(q, centre, -twist);
+
+            float x = dot(p, east) / radius;
+            float y = dot(p, north) / radius * spin;
+            float r = max(dist + 0.12 * ragged, 0.03);
+            float phase = atan2(y, x) + 2.0 * log(r); // wind the same way as the twist
+            float bands = 0.5 + 0.5 * cos(2.0 * phase);
+            float3 local = rotateAbout(p, centre, -twist);
+            local = float3(dot(local, east), dot(local, north), dot(local, centre) - 1.0);
+            float texture_ = stormFbm(local * 110.0 + seed);
+
+            float3 streakAt = float3(7.0 * cos(phase), 7.0 * sin(phase), 2.5 * log(r)) + seed;
+            float filaments = detailFbm(streakAt, footprint / radius * 7.5 / r) * smoothstep(0.1, 0.45, r);
+            fine = detailFbm(local * (EARTH_RADIUS_KM / 35.0) + seed, footprint * (EARTH_RADIUS_KM / 35.0));
+            float core = 1.0 - smoothstep(0.2, 0.55, dist + 0.3 * (texture_ - 0.5) + 0.15 * filaments + 0.08 * fine);
+            float outer = bands * (1.0 - dist) * saturate(0.3 + 1.4 * texture_ + 1.6 * filaments);
+            float eye = smoothstep(0.5, 0.75, intensity) * smoothstep(0.6, 1.0, strength) *
+                        (1.0 - smoothstep(0.03, 0.085, dist + 0.025 * fine + 0.012 * ragged));
+            amount = saturate(max(core * (0.8 + 0.4 * intensity), 1.3 * outer)) * (1.0 - eye);
+            fine += 0.4 * filaments;
+        } else if (s.kind < 0.5) {
+            strength *= s.lat >= 0.0 ? 0.75 + 0.25 * winter : 0.85 + 0.15 * winter;
+            // friction and dry air break up spiral over land
+            float land = landFraction(lat, lon);
+            float twist = spin * strength * (1.0 + 2.0 * age) * (1.0 - dist) * (1.0 - dist) * 1.1 *
+                          (1.0 - land);
+            q = rotateAbout(q, centre, -twist);
+
+            float x = dot(p, east) / radius;
+            float y = dot(p, north) / radius * spin; // +y is poleward
+            float r = max(dist, 0.03);
+
+            float phase = atan2(y, x) + 1.5 * log(r); // winds the same way as the twist
+            float band = pow(0.5 + 0.5 * cos(phase + 1.48), 3.0) * (1.0 - 0.85 * land);
+            float shield = exp(-((x - 0.15) * (x - 0.15) + (y - 0.22) * (y - 0.22)) / 0.07);
+            // cold front trailing toward the equator
+            float along = saturate(-y / 0.85);
+            float frontX = 0.32 - 0.65 * along * along;
+            float front = exp(-pow((x - frontX) / (0.07 + 0.08 * along), 2.0)) * step(y, 0.1);
+
+            float u = 0.707 * (x + y);
+            float v = 0.707 * (y - x);
+            float streak = exp(-(u * u / 0.35 + v * v / 0.05));
+            float3 local = rotateAbout(p, centre, -twist);
+            local = float3(dot(local, east), dot(local, north), dot(local, centre) - 1.0);
+            float texture_ = stormFbm(local * 70.0 + seed);
+            float3 streakAt = float3(5.0 * cos(phase), 5.0 * sin(phase), 1.8 * log(r)) + seed;
+            float filaments = detailFbm(streakAt, footprint / radius * 5.5 / r) * smoothstep(0.15, 0.6, r);
+            fine = detailFbm(local * (EARTH_RADIUS_KM / 45.0) + seed, footprint * (EARTH_RADIUS_KM / 45.0));
+            float shape = max(max(band * (1.0 - dist), shield), front * (1.0 - smoothstep(0.7, 0.95, dist)));
+            shape = lerp(shape, streak, smoothstep(0.3, 0.8, land));
+            amount = saturate(shape * 1.5 * (0.25 + 1.5 * texture_ + 0.9 * filaments + 0.5 * ragged) - 0.12);
+            fine += 0.2 * filaments;
+        } else {
+            float3 drifting = offset * 130.0 + seed + float3(0, 0, age * 6.0);
+            float lumps = stormFbm(drifting);
+
+            fine = detailFbm(offset * (EARTH_RADIUS_KM / 22.0) + seed + float3(0, 0, age * 8.0),
+                             footprint * (EARTH_RADIUS_KM / 22.0));
+            float anvil = 1.0 - smoothstep(0.1, 0.9, dist + 1.4 * (0.5 - lumps) + 0.35 * ragged);
+            amount = anvil * smoothstep(0.3, 0.7, lumps + 0.2 * (1.0 - dist) + 0.3 * fine);
+        }
+
+        amount = saturate(amount + 3.6 * fine * amount * (1.0 - amount));
+        float opacity = 0.95 * amount * strength * edge;
+        clear *= 1.0 - opacity;
+        tone = lerp(tone, fine, opacity);
+    }
+    cover = 1.0 - clear;
+    return q;
+}
+
+float cloudTexel(float2 uv, float2 dx, float2 dy) {
+    float w, h;
+    cloudMap.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float texelsPerPixel = max(length(dx * size), length(dy * size));
+    if (texelsPerPixel >= 1.0) return cloudMap.SampleGrad(smooth, uv, dx, dy).r;
+    float2 t = uv * size - 0.5;
+    float2 f = frac(t);
+    float2 base = t - f;
+    float2 f2 = f * f;
+    float2 f3 = f2 * f;
+    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    float2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    float2 w3 = f3 / 6.0;
+    float2 w2 = 1.0 - w0 - w1 - w3;
+    float2 g0 = w0 + w1;
+    float2 g1 = w2 + w3;
+    float2 p0 = (base - 0.5 + w1 / g0) / size;
+    float2 p1 = (base + 1.5 + w3 / g1) / size;
+    return g0.y * (g0.x * cloudMap.SampleLevel(smooth, p0, 0).r +
+                   g1.x * cloudMap.SampleLevel(smooth, float2(p1.x, p0.y), 0).r) +
+           g1.y * (g0.x * cloudMap.SampleLevel(smooth, float2(p0.x, p1.y), 0).r +
+                   g1.x * cloudMap.SampleLevel(smooth, p1, 0).r);
+}
+
+float backgroundCloud(float3 q, float simTime, float footprint, float2 dx, float2 dy, out float tone) {
+    float qLat = asin(clamp(q.y, -1.0, 1.0));
+    float qLon = atan2(q.x, q.z);
+    float2 base = float2(qLon / TWO_PI + 0.5, 0.5 - qLat / PI);
+
+    float drift = zonalWind(qLat, seasonal(dayOfYear(simTime), 15.0)) / (EARTH_RADIUS_KM * 1000.0 * max(cos(qLat), 0.2)) / TWO_PI;
+    float phaseA = frac(simTime / WIND_CYCLE);
+    float phaseB = frac(phaseA + 0.5);
+    float weightA = 1.0 - abs(2.0 * phaseA - 1.0);
+    float shiftA = drift * (phaseA - 0.5) * WIND_CYCLE;
+    float shiftB = drift * (phaseB - 0.5) * WIND_CYCLE - 0.37;
+    float a = cloudTexel(base - float2(shiftA, 0.0), dx, dy);
+    float b = cloudTexel(base - float2(shiftB, 0.0), dx, dy);
+
+    const float SCALE = EARTH_RADIUS_KM / 30.0;
+    float detailA = detailFbm(geoVector(qLat, qLon - shiftA * TWO_PI) * SCALE, footprint * SCALE);
+    float detailB = detailFbm(geoVector(qLat, qLon - shiftB * TWO_PI) * SCALE, footprint * SCALE);
+    tone = lerp(detailB, detailA, weightA);
+
+    float cover = smoothstep(0.0953, 0.4770, lerp(b, a, weightA));
+    cover = saturate(cover + 3.6 * tone * cover * (1.0 - cover));
+    return cover * 0.78;
+}
+
+float cloudCover(float2 uv, float footprint, float2 dx, float2 dy, out float tone, out float storms) {
+    float simTime = time * TIME_SCALE;
+    float lat = (0.5 - uv.y) * PI;
+    float lon = (uv.x - 0.5) * TWO_PI;
+    float stormTone, backgroundTone;
+    float3 q = applyStorms(geoVector(lat, lon), simTime, footprint, storms, stormTone);
+    float background = backgroundCloud(q, simTime, footprint, dx, dy, backgroundTone);
+    tone = lerp(backgroundTone, stormTone, storms);
+    return 1.0 - (1.0 - background) * (1.0 - storms);
+}
+
+static const float STORM_TOP_KM = 11.0;
+static const float CLOUD_TOP_KM = 4.0;
+
+float3 shadowSource(float3 ground, float3 sunENU, float heightKm, out float pathKm) {
+    float mu = sunENU.z;
+    float r = EARTH_RADIUS_KM;
+    pathKm = sqrt(r * r * mu * mu + 2.0 * r * heightKm + heightKm * heightKm) - r * mu;
+    float3 east = normalize(float3(ground.z, 0.0, -ground.x));
+    float3 north = cross(ground, east);
+    return normalize(ground * r + pathKm * (east * sunENU.x + north * sunENU.y + ground * mu));
+}
+
+float cloudShadow(float2 uv, float3 sunENU, float footprint, float2 dx, float2 dy, out float stormShadow) {
+    float simTime = time * TIME_SCALE;
+    float3 ground = geoVector((0.5 - uv.y) * PI, (uv.x - 0.5) * TWO_PI);
+
+    float pathKm;
+    float3 high = shadowSource(ground, sunENU, STORM_TOP_KM, pathKm);
+
+    float blur = max(footprint, pathKm * 0.0093 / EARTH_RADIUS_KM);
+    float stormTone, backgroundTone;
+    float3 warped = applyStorms(high, simTime, blur, stormShadow, stormTone);
+
+    float3 low = shadowSource(ground, sunENU, CLOUD_TOP_KM, pathKm);
+    float3 lowWarped = normalize(low + (warped - high));
+    float background = backgroundCloud(lowWarped, simTime, blur, dx, dy, backgroundTone);
+    return 1.0 - (1.0 - background) * (1.0 - stormShadow);
+}
+
 float4 ps(V i) : SV_Target {
-    float3 sun = SUN_DIR;
+    float3 sun = sunDir();
 
     float3 normal = normalize(i.normal);
     if (i.body == 1) {
         float3 rock = moonMap.Sample(smooth, i.uv).rgb;
-        float orbit = time * 0.12 + 1.0;
+        float orbit = MOON_ORBIT_OFFSET - (time * TIME_SCALE) * MOON_SPEED;
 
-        float lon = (i.uv.x - 0.5) * 2 * PI + orbit + PI;
+        MoonState moon = evaluateMoon();
+        float lon = (i.uv.x - 0.5) * 2.0 * PI + moon.spinAngle;
         float lat = (0.5 - i.uv.y) * PI;
         float3 moonEast = view(float3(cos(lon), 0, sin(lon)));
         float3 moonSouth = view(float3(sin(lat) * sin(lon), -cos(lat), -sin(lat) * cos(lon)));
@@ -978,9 +1651,16 @@ float4 ps(V i) : SV_Target {
     float water = specMap.Sample(smooth, i.uv).r;
     float2 slope = (normalMap.Sample(smooth, i.uv).rg - 128.0 / 255.0) * 2.0 * BUMPINESS;
 
-    float2 cloudUv = i.uv - float2(time * 0.006, 0.0);
-    float cloud = cloudMap.Sample(smooth, cloudUv).r;
-    float cover = smoothstep(0.0953, 0.4770, cloud) * 0.78;
+    float3 geo = geoVector((0.5 - i.uv.y) * PI, (i.uv.x - 0.5) * TWO_PI);
+    float footprintX = length(ddx(geo));
+    float footprintY = length(ddy(geo));
+    float footprint = max(min(footprintX, footprintY), 0.4 * max(footprintX, footprintY));
+
+    float2 uvDx = ddx(i.uv);
+    float2 uvDy = ddy(i.uv);
+
+    float cloudTone, stormCover;
+    float cover = cloudCover(i.uv, footprint, uvDx, uvDy, cloudTone, stormCover);
 
     float3 bumped = normalize(normal + slope.x * normalize(east) + slope.y * normalize(south));
     float horizonCosine = dot(normal, sun);
@@ -1014,8 +1694,17 @@ float4 ps(V i) : SV_Target {
         skylight = 0.5 * max(horizonCosine, 0.0) * exp(-(BETA_M_EXT * surfaceSunDepth.y + BETA_O * surfaceSunDepth.z))
                  * (1.0 - exp(-BETA_R * surfaceSunDepth.x));
     }
-    float3 daySurface = day * ((0.0005 * sunVisibility + directIrradiance * horizonVisibility * SUN_E_OVER_PI) * solarTransmittance
-                               + skylight * SUN_E_OVER_PI);
+    float shadow = 0.0;
+    float stormShadow = 0.0;
+    [branch] if (horizonCosine > 0.0) {
+        float3 sunENU = float3(dot(sun, normalize(east)), -dot(sun, normalize(south)), horizonCosine);
+        shadow = cloudShadow(i.uv, sunENU, footprint, uvDx, uvDy, stormShadow);
+    }
+
+    float sunThrough = 1.0 - 0.8 * shadow;
+
+    float3 daySurface = day * ((0.0005 * sunVisibility + directIrradiance * horizonVisibility * SUN_E_OVER_PI) * solarTransmittance * sunThrough
+                               + skylight * SUN_E_OVER_PI * (1.0 - 0.3 * shadow));
 
     float3 cleanLights = max(lights - 0.004, 0.0);
     float3 nightLights = pow(max(cleanLights, 1e-6), 0.82) * step(0.0001, cleanLights) * 3.8;
@@ -1050,17 +1739,19 @@ float4 ps(V i) : SV_Target {
     float fresnel = 0.5 * (rs * rs + rp * rp);
     float glintRadiance = (fresnel * exp(-tan2 / sigma2)) / (4.0 * NoV * max(cos2 * cos2, 1e-4) * sigma2);
     float3 shine = min(glintRadiance, 12.0) * SUN_E_OVER_PI * solarTransmittance * water * sunVisibility;
-    ground += shine;
+    ground += shine * sunThrough;
 
     float cloudTwilight = exp(-max(-horizonCosine, 0.0) / 0.055) *
                           (1.0 - smoothstep(0.012, 0.075, horizonCosine));
-    float3 cloudLight = 0.004 + 2.1 * (cloudIrradiance * solarTransmittance + skylight) + 0.05 * cloudTwilight;
+
+    float cloudShade = 1.0 - 0.4 * saturate(stormShadow - stormCover);
+    float3 cloudLight = 0.004 + 2.1 * (cloudIrradiance * solarTransmittance * cloudShade + skylight) + 0.05 * cloudTwilight;
     float3 auroraBounce = (nightVisibility > 0.001)
         ? auroraSurfaceBounce(surfacePosition, sun) * nightVisibility
         : float3(0.0, 0.0, 0.0);
     ground += auroraBounce * day * 0.45;
 
-    float3 cloudColor = float3(0.94, 0.94, 0.94) * cloudLight;
+    float3 cloudColor = float3(0.94, 0.94, 0.94) * saturate(1.0 + 0.3 * cloudTone) * cloudLight;
     cloudColor += nightSurface * 0.12 + auroraBounce * 0.35;
     return float4(lerp(ground, cloudColor, cover), 1.0);
 }

@@ -6,12 +6,14 @@
 #define _UNICODE
 #endif
 #include <windows.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 
@@ -64,6 +66,16 @@ std::filesystem::path ExeDirectory() {
 constexpr float kMinEv = -3.0f, kMaxEv = 10.0f, kEvPerNotch = 1.0f / 3.0f;
 float g_targetEv = 0.0f;
 
+constexpr float kPi = 3.14159265f;
+constexpr float kMaxPitch = 89.0f * kPi / 180.0f;
+float g_maxZoom = 6.0f;
+bool g_logoAvailable = false;
+constexpr float kMinZoom = 1.0f, kZoomPerNotch = 1.15f;
+constexpr float kRadiansPerPixel = 1.0f / 629.0f;
+float g_targetYaw = 0.0f, g_targetPitch = 0.0f, g_targetZoom = 1.0f;
+POINT g_lastMouse{};
+bool g_dragging = false;
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_CLOSE || (msg == WM_KEYDOWN && wp == VK_ESCAPE)) {
         PostQuitMessage(0);
@@ -71,12 +83,54 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_MOUSEWHEEL) {
         const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
-        g_targetEv = std::fmax(kMinEv, std::fmin(kMaxEv, g_targetEv + notches * kEvPerNotch));
+        if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) {
+            g_targetZoom = std::fmax(kMinZoom, std::fmin(g_maxZoom,
+                g_targetZoom * std::pow(kZoomPerNotch, notches)));
+        } else {
+            g_targetEv = std::fmax(kMinEv, std::fmin(kMaxEv, g_targetEv + notches * kEvPerNotch));
+        }
         return 0;
     }
+
+    if (msg == WM_LBUTTONUP && g_logoAvailable && g_targetZoom > 5.0f) {
+        const int x = static_cast<short>(LOWORD(lp)), y = static_cast<short>(HIWORD(lp));
+        if (x >= 10 && x < 150 && y >= static_cast<int>(kHeight) - 46 && y < static_cast<int>(kHeight) - 10) {
+            ShellExecuteW(nullptr, L"open", L"https://www.maptiler.com", nullptr, nullptr, SW_SHOWNORMAL);
+            return 0;
+        }
+    }
+
     if (msg == WM_MBUTTONDOWN) {
-        g_targetEv = 0.0f;
+        if (wp & MK_SHIFT) {
+            g_targetYaw = std::round(g_targetYaw / (2.0f * kPi)) * 2.0f * kPi;
+            g_targetPitch = 0.0f;
+            g_targetZoom = 1.0f;
+        } else {
+            g_targetEv = 0.0f;
+        }
         return 0;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!(wp & MK_SHIFT)) {
+            g_dragging = false;
+            return 0;
+        }
+        const POINT p{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+        if (g_dragging) {
+            const float scale = kRadiansPerPixel / g_targetZoom;
+            g_targetYaw -= static_cast<float>(p.x - g_lastMouse.x) * scale;
+            g_targetPitch = std::fmax(-kMaxPitch, std::fmin(kMaxPitch,
+                g_targetPitch + static_cast<float>(p.y - g_lastMouse.y) * scale));
+        } else {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&track);
+        }
+        g_lastMouse = p;
+        g_dragging = true;
+        return 0;
+    }
+    if (msg == WM_MOUSELEAVE || msg == WM_KILLFOCUS || (msg == WM_KEYUP && wp == VK_SHIFT)) {
+        g_dragging = false;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -108,6 +162,25 @@ struct Window {
     ~Window() { if (hwnd) DestroyWindow(hwnd); }
 };
 
+std::string ReadApiKey(const std::filesystem::path& file) {
+    if (!std::filesystem::exists(file)) {
+        std::ofstream(file) << "; Free key: https://cloud.maptiler.com/account/keys/\nmaptiler_api_key=\n";
+    }
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+        const auto equals = line.find('=');
+        if (equals == std::string::npos) continue;
+        auto trim = [](std::string text) {
+            text.erase(0, text.find_first_not_of(" \t\"'"));
+            text.erase(text.find_last_not_of(" \t\r\"'") + 1);
+            return text;
+        };
+        if (trim(line.substr(0, equals)) == "maptiler_api_key") return trim(line.substr(equals + 1));
+    }
+    return {};
+}
+
 void Run(const Options& options) {
     SetProcessDPIAware();
     Window window;
@@ -120,7 +193,16 @@ void Run(const Options& options) {
     config.paperWhite = options.paperWhite;
     config.peakNits = options.peakNits;
     config.satelliteView = options.satelliteView;
+    config.mapApiKey = ReadApiKey(config.rootDir / "settings.ini");
+    if (!config.mapApiKey.empty()) g_maxZoom = 200.0f;
+    g_logoAvailable = !config.mapApiKey.empty() &&
+                      std::filesystem::exists(config.rootDir / "assets" / "maptiler_logo.png");
     std::printf("using %s textures.\n", config.textureSet.c_str());
+
+    const char* problem = config.mapApiKey.empty() ? "no API key in settings.ini"
+                        : !g_logoAvailable ? "assets/maptiler_logo.png is missing" : nullptr;
+    std::printf("map imagery: %s\n", problem ? problem : "enabled");
+    if (problem) SetWindowTextA(window.hwnd, (std::string("Earth Simulator - map off: ") + problem).c_str());
 
     const std::unique_ptr<Renderer> renderer = D3D11RendererFactory(window.hwnd, config);
 
@@ -136,7 +218,11 @@ void Run(const Options& options) {
         }
 
         const float time = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
-        ev += (g_targetEv - ev) * (1.0f - std::exp(-(time - frame.time) * 8.0f));
+        const float ease = 1.0f - std::exp(-(time - frame.time) * 8.0f);
+        ev += (g_targetEv - ev) * ease;
+        frame.cameraYaw += (g_targetYaw - frame.cameraYaw) * ease;
+        frame.cameraPitch += (g_targetPitch - frame.cameraPitch) * ease;
+        frame.zoom += (g_targetZoom - frame.zoom) * ease;
         frame.time = time;
         frame.exposure = std::exp2(ev);
         renderer->Render(frame);
