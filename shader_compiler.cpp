@@ -19,6 +19,15 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {   
+
+void LogLoading(const std::filesystem::path& path) {
+    static std::mutex logMutex;
+    const std::string name = path.lexically_normal().u8string();
+    std::lock_guard<std::mutex> lock(logMutex);
+    std::printf("loading %s\n", name.c_str());
+    std::fflush(stdout);
+}
+
 class IncludeHandler final : public ID3DInclude {
 public:
     explicit IncludeHandler(std::filesystem::path rootDir)
@@ -50,6 +59,7 @@ public:
             in.seekg(0);
             if (size > 0 && !in.read(entry->bytes.data(), static_cast<std::streamsize>(size)))
                 continue;
+            LogLoading(candidate);
             const void* ptr = entry->bytes.empty()
                 ? static_cast<const void*>(entry.get())
                 : entry->bytes.data();

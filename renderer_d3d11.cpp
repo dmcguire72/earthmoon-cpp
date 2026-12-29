@@ -58,10 +58,17 @@ struct ComScope {
     ~ComScope() { CoUninitialize(); }
 };
 
+void LogLoading(const fs::path& path) {
+    const std::string name = path.lexically_normal().u8string();
+    std::printf("loading %s\n", name.c_str());
+    std::fflush(stdout);
+}
+
 ComPtr<ID3D11ShaderResourceView> LoadTexture(IWICImagingFactory* wic, ID3D11Device* device,
                                              ID3D11DeviceContext* context,
                                              const fs::path& path, bool srgb) {
     const std::string name = path.u8string();
+    LogLoading(path);
     if (!fs::exists(path)) throw std::runtime_error("missing asset: " + name);
 
     ComPtr<IWICBitmapDecoder> decoder;
@@ -316,8 +323,11 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     Check(device->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv), "CreateRenderTargetView");
     mapWidth = static_cast<float>(config.width);
     mapHeight = static_cast<float>(config.height);
-    if (!config.mapApiKey.empty()) map = std::make_unique<MapOverlay>(device.Get(), config.mapApiKey,
-                                                                     config.rootDir / "assets" / "maptiler_logo.png");
+    if (!config.mapApiKey.empty()) {
+        const fs::path logoPath = config.rootDir / "assets" / "maptiler_logo.png";
+        LogLoading(logoPath);
+        map = std::make_unique<MapOverlay>(device.Get(), config.mapApiKey, logoPath);
+    }
 
     D3D11_TEXTURE2D_DESC dd{};
     dd.Width = config.width;
@@ -346,8 +356,6 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         const fs::path dir = config.rootDir / "assets" / prefix;
         for (int i = 0; i < 6; ++i) {
             const std::string file = prefix + "_" + assets[i].name;
-            std::printf("loading %s\n", file.c_str());
-            std::fflush(stdout);
             loading("Loading textures...");
             textures[i] = LoadTexture(wic.Get(), device.Get(), context.Get(), dir / file, assets[i].srgb);
         }
@@ -368,15 +376,14 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         loading("Loading textures...");
         mercuryTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
             config.rootDir / "assets" / prefix / (prefix + "_mercury.png"), true);
-        const std::string file = "milkyway.png";
-        std::printf("loading %s\n", file.c_str());
-        std::fflush(stdout);
         skyTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
-                                 config.rootDir / "assets" / "sky" / file, true);
+                                 config.rootDir / "assets" / "sky" / "milkyway.png", true);
     }
 
     loading("Loading star catalog...");
-    stars = std::make_unique<StarField>(device.Get(), config.rootDir / "assets" / "sky" / "stars.bin",
+    const fs::path starPath = config.rootDir / "assets" / "sky" / "stars.bin";
+    LogLoading(starPath);
+    stars = std::make_unique<StarField>(device.Get(), starPath,
                                         blobs.at("starVs").Get(), blobs.at("starPs").Get());
     {
         const float sky[4] = {stars->MilkyWayRadiance(), 0.0f, 0.0f, 0.0f};
