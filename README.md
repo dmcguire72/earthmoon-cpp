@@ -19,6 +19,9 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 - Peak-normalized ACES color toning pipeline
 - WGS84 Oblate Ellipsoid Earth (computes earth as it's actual shape)
 - Tidally Locked Moon & Earthshine onto the moon
+- The Sun
+  - Limb darkening, sunspots, faculae, granulation when zoomed, prominences
+  - Glare, also a faint corona and plasma revealed when the Earth or Moon covers the disk
 - Earth shadow casted onto the moon
 - Physically Based Atmospheric Scattering
 - Satellite view: GOES-19 ABI emulation (`--no-satellite-view` to disable, or `?no-satellite-view` on web)

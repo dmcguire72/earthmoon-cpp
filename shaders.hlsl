@@ -16,7 +16,8 @@ cbuffer C : register(b0) {
     float cameraPadding;
     float4 camRight, camUp, camForward, camCenter;
     float4 skyRight, skyUp, skyForward;
-    float4 moonState;  // position in the camera frame, spin angle
+    float4 moonState;
+    float4 sunE0, sunAxis, sunE90;
 };
 Texture2D earthMap : register(t0);
 Texture2D moonMap : register(t1);
@@ -31,6 +32,8 @@ Texture2D moonNormalMap : register(t9);
 Texture3D sunOpticalDepthLut : register(t10);
 Texture2D auroraMap : register(t11);
 Texture2D auroraPrevMap : register(t12);
+Texture2D sunSurfaceMap : register(t13);
+Texture2D sunProminenceMap : register(t14);
 SamplerState smooth : register(s0);
 SamplerState lutSampler : register(s1);
 
@@ -52,6 +55,17 @@ static const float SUN_E_OVER_PI = 2.2;
 //    PI       = sept equinox    (~sep 22, declination   0°)
 //    1.5 * PI = dec solstice    (~dec 21, declination -23.44°)
 static const float SUN_ECL_LON_0 = 1.5 * PI + 7.0 * PI / 182.15; // late dec
+static const float SUN_RADIUS_RAD = 0.00465;      // angular radius from 1 AU
+static const float SUN_VIEW_FILL = 0.6;           // disk radius
+static const float SUN_CENTRE_RADIANCE = 1.25e5;
+static const float3 SUN_TINT = float3(1.0, 0.96, 0.92);
+static const float3 LIMB_DARKENING = float3(0.40, 0.50, 0.62);
+static const float3 H_ALPHA = float3(1.0, 0.10, 0.12);
+//static const float PROMINENCE_LEVEL = 0.008;
+static const float PROMINENCE_LEVEL = 1.5e-4;
+static const float PROMINENCE_HEIGHT = 0.25;      // solar radii
+static const float GLARE = 1.0e-3;                // scattered light
+static const float GLARE_CORE_RAD = 0.002;
 
 static const float EARTH_FLATTENING = 1.0 / 298.257223563;
 static const float EARTH_EQ_RADIUS = 6378.137 / WORLD_TO_KM;
@@ -154,6 +168,12 @@ struct MoonState {
 struct AtmosOut {
     float4 color : SV_Target0;
     float4 trans : SV_Target1;
+};
+
+struct ToneV {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD;
+    nointerpolation float4 sunSeen : SUNSEEN;
 };
 
 float3 rotProgradeY(float3 v, float a) {
@@ -1843,7 +1863,6 @@ float3 satelliteRadiance(float2 uv, int2 p) {
     float3 l = sceneAt(p) * (1.0 - 2.0 * ABI_PSF_X - 2.0 * ABI_PSF_Y)
              + (sceneAt(p - int2(1, 0)) + sceneAt(p + int2(1, 0))) * ABI_PSF_X
              + (sceneAt(p - int2(0, 1)) + sceneAt(p + int2(0, 1))) * ABI_PSF_Y;
-    // Multi-scale HDR gleam is added in toneMapPs instead of mixing a thresholded mip here.
 
     uint pixel = uint(p.x) + uint(p.y) * uint(resolution.x);
     uint seed = pixel ^ (asuint(time) * 0x27d4eb2du);
@@ -1852,7 +1871,217 @@ float3 satelliteRadiance(float2 uv, int2 p) {
     return l + n * sqrt(ABI_NOISE_FLOOR + ABI_NOISE_SLOPE * albedo) * SUN_E_OVER_PI;
 }
 
-float4 toneMapPs(SkyV i) : SV_Target {
+float3 sunDirection() {
+    return cameraPadding > 1.5 ? float3(0.0, 0.0, 1.0) : sunDir();
+}
+
+void sunPlane(float3 s, out float3 right, out float3 up) {
+    up = normalize(sunAxis.xyz - s * dot(sunAxis.xyz, s));
+    right = cross(up, s);
+}
+
+float3 sunTransmission(float3 ray, float pixelAngle) {
+    if (cameraPadding > 1.5) return float3(1.0, 1.0, 1.0);
+
+    float3 moonCentre = PLANET_CENTER + moonState.xyz;
+    float along = dot(moonCentre, ray);
+    float moonClear = 1.0;
+    if (along > 0.0) {
+        float miss = length(moonCentre - ray * along);
+        moonClear = saturate(0.5 + (miss - MOON_RADIUS) / max(along * pixelAngle, 1e-7));
+    }
+
+    float3 o = toEarthLocal(-PLANET_CENTER);
+    float3 d = toEarthLocal(ray);
+    float3 os = o / GROUND_RADII;
+    float3 ds = d / GROUND_RADII;
+    float t = -dot(os, ds) / dot(ds, ds);
+    if (t <= 0.0) return moonClear.xxx;
+    float3 closest = o + d * t;
+    if (length(os + ds * t) < 1.0) return float3(0.0, 0.0, 0.0);
+    float altitude = ellipsoidAltitude(closest);
+    if (altitude >= ATMOS_HEIGHT) return moonClear.xxx;
+    // Twice the depth from the tangent point out to space.
+    float3 depth = 2.0 * sunOpticalDepth(PLANET_CENTER + fromEarthLocal(closest), ray);
+    return exp(-(BETA_R * depth.x + BETA_M_EXT * depth.y + BETA_O * depth.z)) * moonClear;
+}
+
+ToneV toneMapVs(uint id : SV_VertexID) {
+    SkyV base = skyVs(id);
+    ToneV o;
+    o.pos = base.pos;
+    o.uv = base.uv;
+    float3 s = sunDirection();
+    float3 seen = float3(1.0, 1.0, 1.0);
+    if (cameraPadding < 1.5 && s.z > 0.5) {
+        float3 right, up;
+        sunPlane(s, right, up);
+        seen = float3(0.0, 0.0, 0.0);
+        [loop] for (int k = 0; k < 32; ++k) {
+            float r = sqrt((k + 0.5) / 32.0) * SUN_RADIUS_RAD;
+            float sn, cs;
+            sincos(k * 2.3999632, sn, cs);
+            seen += sunTransmission(normalize(s + (right * cs + up * sn) * r), 1e-5);
+        }
+        seen /= 32.0;
+    }
+    o.sunSeen = float4(seen, 1.0);
+    return o;
+}
+
+float sunNoise(float3 p) {
+    float3 cell = floor(p);
+    float3 f = p - cell;
+    f = f * f * (3.0 - 2.0 * f);
+    float2 k = float2(1.0, 0.0);
+    return lerp(lerp(lerp(starHash(cell + k.yyy), starHash(cell + k.xyy), f.x),
+                     lerp(starHash(cell + k.yxy), starHash(cell + k.xxy), f.x), f.y),
+                lerp(lerp(starHash(cell + k.yyx), starHash(cell + k.xyx), f.x),
+                     lerp(starHash(cell + k.yxx), starHash(cell + k.xxx), f.x), f.y), f.z);
+}
+
+float granules(float3 p, float seed) {
+    float3 cell = floor(p);
+    float3 f = p - cell;
+    float2 nearest = float2(8.0, 8.0);
+    [loop] for (int z = -1; z <= 1; ++z)
+    [loop] for (int y = -1; y <= 1; ++y)
+    [loop] for (int x = -1; x <= 1; ++x) {
+        float3 offset = float3(x, y, z);
+        float3 id = cell + offset + seed;
+        float3 point_ = offset + float3(starHash(id), starHash(id + 19.19), starHash(id + 47.47)) - f;
+        float d = dot(point_, point_);
+        if (d < nearest.x) nearest = float2(d, nearest.x);
+        else nearest.y = min(nearest.y, d);
+    }
+    return 0.11 * (smoothstep(0.0, 0.35, sqrt(nearest.y) - sqrt(nearest.x)) - 0.65);
+}
+
+float3 photosphere(float2 q, float3 right, float3 up, float3 s, float pixel) {
+    float mu = sqrt(max(1.0 - dot(q, q), 0.0));
+    float3 n = right * q.x + up * q.y - s * mu;
+    float3 body = float3(dot(n, sunE0.xyz), dot(n, sunAxis.xyz), dot(n, sunE90.xyz));
+
+    float2 uv = float2(atan2(body.z, body.x) / TWO_PI, acos(clamp(body.y, -1.0, 1.0)) / PI);
+    float width, height;
+    sunSurfaceMap.GetDimensions(width, height);
+    float lod = max(log2(pixel / max(mu, 0.15) * width / TWO_PI), 0.0);
+    float intensity = sunSurfaceMap.SampleLevel(smooth, uv, lod).r * (255.0 / 200.0);
+
+    float nearby = sunSurfaceMap.SampleLevel(smooth, uv, max(lod, log2(width / 128.0))).r * (255.0 / 200.0);
+    float active = smoothstep(0.004, 0.04, 1.0 - nearby);
+    float network = smoothstep(0.55, 0.8, sunNoise(body * 160.0));
+    intensity *= 1.0 + 0.35 * active * network * pow(1.0 - mu, 1.5) * step(0.9, intensity);
+
+    float cells = 500.0;
+    float detail = saturate((1.0 / (pixel * cells) - 1.5) / 2.0) * smoothstep(0.1, 0.45, mu);
+    if (detail > 0.0) {
+        float phase = time / 6.0;
+        float a = floor(phase), b = phase - a;
+        float grain = lerp(granules(body * cells, fmod(a, 64.0) * 7.31),
+                           granules(body * cells, fmod(a + 1.0, 64.0) * 7.31), b);
+        intensity *= 1.0 + grain * detail * smoothstep(0.5, 0.95, intensity);
+    }
+
+    float3 spot = pow(max(intensity, 0.02).xxx, float3(0.85, 1.0, 1.2));
+    return SUN_CENTRE_RADIANCE * SUN_TINT * spot * pow(max(mu, 0.02).xxx, LIMB_DARKENING);
+}
+
+float3 solarLimb(float2 q, float3 right, float3 up, float pixel) {
+    float r = length(q);
+    float3 n = (right * q.x + up * q.y) / r;
+    float3 body = float3(dot(n, sunE0.xyz), dot(n, sunAxis.xyz), dot(n, sunE90.xyz));
+    float latitude = asin(clamp(body.y, -1.0, 1.0));
+    float3 light = float3(0.0, 0.0, 0.0);
+
+    float phaseA = frac(time * 0.15);
+    float phaseB = frac(phaseA + 0.5);
+    float weightA = 1.0 - abs(2.0 * phaseA - 1.0);
+
+    float h = r - 1.0;
+    if (h < PROMINENCE_HEIGHT) {
+        float anchor = saturate(h / 0.04);
+        float tSlow = fmod(time * 0.25, 256.0);
+        float sway = (sunNoise(body * 14.0 + float3(0.0, 0.0, tSlow)) - 0.5) * 0.06 * anchor;
+        float driftH = (sunNoise(body * 20.0 + float3(tSlow, 0.0, 0.0)) - 0.5) * 0.018 * anchor;
+        float hSample = max(h + driftH, 0.0);
+
+        float slot = frac(atan2(body.z, body.x) / TWO_PI) * 8.0;
+        float u = saturate((latitude + sway) / PI + 0.5) * (511.0 / 512.0) + 0.5 / 512.0;
+        float row = saturate(hSample / PROMINENCE_HEIGHT) * 63.0 + 0.5;
+        float a = sunProminenceMap.SampleLevel(lutSampler, float2(u, (fmod(floor(slot), 8.0) * 64.0 + row) / 512.0), 0.0).r;
+        float b = sunProminenceMap.SampleLevel(lutSampler, float2(u, (fmod(floor(slot) + 1.0, 8.0) * 64.0 + row) / 512.0), 0.0).r;
+
+        float flowA = sunNoise(body * (28.0 + h * 90.0 - phaseA * 18.0));
+        float flowB = sunNoise(body * (28.0 + h * 90.0 - phaseB * 18.0));
+        float plasma = 0.65 + 0.70 * lerp(flowB, flowA, weightA);
+
+        float prominence = pow(lerp(a, b, smoothstep(0.0, 1.0, frac(slot))), 1.5)
+                         * smoothstep(PROMINENCE_HEIGHT, PROMINENCE_HEIGHT * 0.8, h)
+                         * plasma;
+
+        float spA = frac(time * 0.35);
+        float spB = frac(spA + 0.5);
+        float spW = 1.0 - abs(2.0 * spA - 1.0);
+        float spNoise = lerp(sunNoise(body * (700.0 + h * 1500.0 - spB * 12.0)),
+                             sunNoise(body * (700.0 + h * 1500.0 - spA * 12.0)), spW);
+        float spicules = exp(-h / 0.003) * (0.4 + 0.9 * spNoise);
+        light += H_ALPHA * SUN_CENTRE_RADIANCE * PROMINENCE_LEVEL * (prominence + 0.6 * spicules);
+    }
+
+    float profile = 1e-6 * (2.565 * pow(r, -17.0) + 1.425 * pow(r, -7.0) + 0.0532 * pow(r, -2.5));
+    float rays = sunNoise(body * 7.0) * 0.7 + sunNoise(body * 19.0) * 0.3;
+    float outA = sunNoise(body * (12.0 + r * 3.5 - phaseA * 6.0));
+    float outB = sunNoise(body * (12.0 + r * 3.5 - phaseB * 6.0));
+    float outflow = 0.70 + 0.60 * lerp(outB, outA, weightA);
+    float streamers = 0.45 + 1.6 * rays * rays * outflow * lerp(1.0, 0.4, abs(body.y));
+    light += SUN_CENTRE_RADIANCE * profile * streamers * float3(0.95, 0.97, 1.0);
+    return light;
+}
+
+float3 sunLight(float2 pixelPos, float3 seen) {
+    float3 s = sunDirection();
+    float3 right, up;
+    sunPlane(s, right, up);
+    bool sunView = cameraPadding > 1.5;
+    float2 ndc = float2(pixelPos.x * 2.0 - resolution.x, resolution.y - pixelPos.y * 2.0) / resolution.y;
+
+    float3 ray;
+    float2 q;
+    float pixel;
+    if (sunView) {
+        q = ndc / (SUN_VIEW_FILL * cameraZoom);
+        pixel = 2.0 / (resolution.y * SUN_VIEW_FILL * cameraZoom);
+        ray = float3(0.0, 0.0, 1.0);
+    } else {
+        ray = viewRayFromPixel(float4(pixelPos, 0.0, 1.0));
+        float facing = dot(ray, s);
+        if (facing <= 0.3) return float3(0.0, 0.0, 0.0);
+        q = float2(dot(ray, right), dot(ray, up)) / (facing * SUN_RADIUS_RAD);
+        pixel = 2.0 * GOES_TAN_HALF_FOV / (cameraZoom * resolution.y * SUN_RADIUS_RAD);
+    }
+
+    float r = length(q);
+    float3 light = float3(0.0, 0.0, 0.0);
+    if (r < 6.0) {
+        float disk = saturate(0.5 + (1.0 - r) / pixel);
+        float3 direct = float3(0.0, 0.0, 0.0);
+        if (disk > 0.0) {
+            float2 inside = q * min(1.0, 0.9995 / max(r, 1e-6));
+            direct += disk * photosphere(inside, right, up, s, pixel);
+        }
+        if (disk < 1.0) direct += (1.0 - disk) * solarLimb(q * max(1.0, 1.0005 / max(r, 1e-6)), right, up, pixel);
+        light += direct * sunTransmission(ray, pixel * SUN_RADIUS_RAD);
+    }
+
+    float angle = r * SUN_RADIUS_RAD;
+    float inFrame = sunView ? 1.0 : smoothstep(0.85, 0.97, s.z);
+    float irradiance = SUN_E_OVER_PI * PI;
+    light += SUN_TINT * seen * (inFrame * GLARE * irradiance / (angle * angle + GLARE_CORE_RAD * GLARE_CORE_RAD));
+    return light;
+}
+
+float4 toneMapPs(ToneV i) : SV_Target {
     int2 p = int2(i.pos.xy);
     float3 hdr;
     if (satelliteView > 0.5) {
@@ -1864,10 +2093,10 @@ float4 toneMapPs(SkyV i) : SV_Target {
     float3 gleamTint = float3(0.76, 0.93, 1.24);
     float hdrStrength = (cameraPadding > 0.5) ? 0.09 : 0.03;
     hdr += gleam * gleamTint * hdrStrength;
+    hdr += sunLight(i.pos.xy, i.sunSeen.rgb);
     hdr *= exposure;
     float peak = (isHdr > 0.5) ? hdrPeakRatio : (1.0 / 0.983729);
-    float3 mapped = ACESFittedPeak(hdr, peak);
-    // Lift the faint outer optical veil past ACES's toe so the blue halo fades smoothly into space.
+    float3 mapped = ACESFittedPeak(hdr, peak);    
     float veilStrength = (cameraPadding > 0.5) ? 0.03 : 0.008;
     mapped += gleam * exposure * gleamTint * veilStrength * (1.0 - saturate(mapped / peak));
 

@@ -36,8 +36,9 @@ struct Constants {
     float cameraYaw, cameraPitch, cameraZoom, padding;
     float camera[7][4];
     float moonState[4];
+    float sunFrame[3][4];
 };
-static_assert(sizeof(Constants) == 192);
+static_assert(sizeof(Constants) == 240);
 
 void Check(HRESULT hr, const std::string& what) {
     if (FAILED(hr)) {
@@ -177,7 +178,7 @@ private:
     UINT auroraWriteIndex = 0;
     ComPtr<ID3D11ShaderResourceView> sunLutSrv;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
-    ComPtr<ID3D11VertexShader> vs, skyVs;
+    ComPtr<ID3D11VertexShader> vs, skyVs, toneMapVs;
     ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, auroraFootprintPs;
     ComPtr<ID3D11PixelShader> extractPs, downsamplePs, upsamplePs, toneMapPs;
     ComPtr<ID3D11BlendState> blend, addBlend;
@@ -292,13 +293,17 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         }
     }
 
-    ComPtr<ID3D11ShaderResourceView> skyTexture, moonNormalTexture;
+    ComPtr<ID3D11ShaderResourceView> skyTexture, moonNormalTexture, sunTexture, prominenceTexture;
     {
         ComPtr<IWICImagingFactory> wic;
         Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                IID_PPV_ARGS(&wic)), "create WIC factory");
         moonNormalTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
             config.rootDir / "assets" / prefix / (prefix + "_moon_normal.png"), false);
+        sunTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
+            config.rootDir / "assets" / prefix / (prefix + "_sun.png"), false);
+        prominenceTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
+            config.rootDir / "assets" / prefix / (prefix + "_sun_prominence.png"), false);
         const std::string file = "milkyway.png";
         std::printf("loading %s\n", file.c_str());
         std::fflush(stdout);
@@ -368,6 +373,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     std::fflush(stdout);
     vs = makeVs("vs");
     skyVs = makeVs("skyVs");
+    toneMapVs = makeVs("toneMapVs");
     ps = makePs("ps");
     atmosPs = makePs("atmosPs");
     skyPs = makePs("skyPs");
@@ -438,6 +444,8 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     context->PSSetShaderResources(0, 6, views);
     context->PSSetShaderResources(8, 1, skyTexture.GetAddressOf());
     context->PSSetShaderResources(9, 1, moonNormalTexture.GetAddressOf());
+    context->PSSetShaderResources(13, 1, sunTexture.GetAddressOf());
+    context->PSSetShaderResources(14, 1, prominenceTexture.GetAddressOf());
     {
         constexpr UINT kSunLutWidth = 512, kSunLutHeight = 128, kSunLutDepth = 8;
         D3D11_TEXTURE3D_DESC td{};
@@ -478,6 +486,8 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         ID3D11RenderTargetView* nullRtv = nullptr;
         context->OMSetRenderTargets(1, &nullRtv, nullptr);
         context->PSSetShaderResources(10, 1, sunLutSrv.GetAddressOf());
+        context->VSSetShaderResources(10, 1, sunLutSrv.GetAddressOf());
+        context->VSSetSamplers(1, 1, lutSampler.GetAddressOf());
     }
 }
 
@@ -492,7 +502,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     constants.cameraYaw = frame.cameraYaw;
     constants.cameraPitch = frame.cameraPitch;
     constants.cameraZoom = frame.zoom;
-    constants.padding = frame.body ? 1.0f : 0.0f;
+    constants.padding = static_cast<float>(frame.body);
     const Camera cam = ComputeCamera(frame);
     const Vec3 rows[7] = {cam.right, cam.up, cam.forward, cam.center, cam.skyRight, cam.skyUp, cam.skyForward};
     constants.moonState[0] = float(cam.moon.x);
@@ -503,6 +513,12 @@ void D3D11Renderer::Render(const FrameState& frame) {
         constants.camera[i][0] = float(rows[i].x);
         constants.camera[i][1] = float(rows[i].y);
         constants.camera[i][2] = float(rows[i].z);
+    }
+    const Vec3 sunRows[3] = {cam.sunE0, cam.sunAxis, cam.sunE90};
+    for (int i = 0; i < 3; ++i) {
+        constants.sunFrame[i][0] = float(sunRows[i].x);
+        constants.sunFrame[i][1] = float(sunRows[i].y);
+        constants.sunFrame[i][2] = float(sunRows[i].z);
     }
     constants.deltaTime = dt;
     constants.resetAurora = firstFrame ? 1.0f : 0.0f;
@@ -529,6 +545,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     context->ClearRenderTargetView(sceneSamplesRtv.Get(), black);
     context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 
+    if (frame.body != 2) {
     context->VSSetShader(skyVs.Get(), nullptr, 0);
     Fullscreen(skyPs);
 
@@ -542,6 +559,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     context->Draw(kSphereVertices * 3, 0);
     context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     context->OMSetDepthStencilState(nullptr, 0);
+    }
 
     SetSrv(11, nullptr);
     auroraWriteIndex ^= 1;
@@ -577,6 +595,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     SetTarget(backRtv, nullptr);
     SetSrv(6, scene.srv.Get());
     SetSrv(7, bloom[0].srv.Get());
+    context->VSSetShader(toneMapVs.Get(), nullptr, 0);
     Fullscreen(toneMapPs);
     SetSrv(6, nullptr);
     SetSrv(7, nullptr);

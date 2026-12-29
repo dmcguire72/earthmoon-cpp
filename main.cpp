@@ -64,8 +64,9 @@ std::filesystem::path ExeDirectory() {
     return std::filesystem::path(buffer).parent_path();
 }
 
-constexpr float kMinEv = -3.0f, kMaxEv = 10.0f, kEvPerNotch = 1.0f / 3.0f;
-float g_targetEv = 0.0f;
+constexpr float kMinEv = -20.0f, kMaxEv = 10.0f, kEvPerNotch = 1.0f / 3.0f;
+constexpr float kSunEv = -17.0f;
+float g_targetEv = 0.0f, g_planetEv = 0.0f;
 
 constexpr float kPi = 3.14159265f;
 constexpr float kMaxPitch = 89.0f * kPi / 180.0f;
@@ -73,21 +74,25 @@ float g_maxZoom = 6.0f;
 bool g_logoAvailable = false;
 constexpr float kMinZoom = 1.0f, kZoomPerNotch = 1.15f;
 constexpr float kRadiansPerPixel = 1.0f / 629.0f;
+constexpr float kSunRadiansPerPixel = 1.0f / 216.0f, kMaxSunZoom = 12.0f;
 float g_targetYaw = 0.0f, g_targetPitch = 0.0f, g_targetZoom = 1.0f;
 POINT g_lastMouse{};
 bool g_dragging = false;
 POINT g_pressed{};
 int g_body = 0;
 bool g_holdEarth = false, g_switched = false;
-constexpr UINT kMenuEarth = 1, kMenuMoon = 2, kMenuHold = 3;
+constexpr UINT kMenuEarth = 1, kMenuMoon = 2, kMenuSun = 3, kMenuHold = 4;
 
 void Select(HWND hwnd, UINT id) {
     if (id == kMenuHold) {
         g_holdEarth = !g_holdEarth;
         CheckMenuItem(GetMenu(hwnd), kMenuHold, g_holdEarth ? MF_CHECKED : MF_UNCHECKED);
     } else {
-        g_body = id == kMenuMoon ? 1 : 0;
-        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuMoon, id, MF_BYCOMMAND);
+        const int body = static_cast<int>(id - kMenuEarth);
+        if (body == 2 && g_body != 2) { g_planetEv = g_targetEv; g_targetEv = kSunEv; }
+        if (body != 2 && g_body == 2) g_targetEv = g_planetEv;
+        g_body = body;
+        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuSun, id, MF_BYCOMMAND);
     }
     g_targetYaw = g_targetPitch = 0.0f;
     g_targetZoom = 1.0f;
@@ -102,7 +107,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEWHEEL) {
         const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
         if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) {
-            g_targetZoom = std::fmax(kMinZoom, std::fmin(g_body ? 8.0f : g_maxZoom,
+            const float maxZoom = g_body == 2 ? kMaxSunZoom : g_body == 1 ? 8.0f : g_maxZoom;
+            g_targetZoom = std::fmax(kMinZoom, std::fmin(maxZoom,
                 g_targetZoom * std::pow(kZoomPerNotch, notches)));
         } else {
             g_targetEv = std::fmax(kMinEv, std::fmin(kMaxEv, g_targetEv + notches * kEvPerNotch));
@@ -113,8 +119,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Select(hwnd, LOWORD(wp));
         return 0;
     }
-    if (msg == WM_KEYDOWN && (wp == '1' || wp == '2')) {
-        Select(hwnd, wp == '1' ? kMenuEarth : kMenuMoon);
+    if (msg == WM_KEYDOWN && wp >= '1' && wp <= '3') {
+        Select(hwnd, kMenuEarth + static_cast<UINT>(wp - '1'));
         return 0;
     }
     if (msg == WM_MBUTTONDOWN) {
@@ -123,7 +129,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_targetPitch = 0.0f;
             g_targetZoom = 1.0f;
         } else {
-            g_targetEv = 0.0f;
+            g_targetEv = g_body == 2 ? kSunEv : 0.0f;
         }
         return 0;
     }
@@ -135,7 +141,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_MOUSEMOVE && g_dragging) {
-        const float scale = kRadiansPerPixel / g_targetZoom;
+        const float scale = (g_body == 2 ? kSunRadiansPerPixel : kRadiansPerPixel) / g_targetZoom;
         g_targetYaw -= static_cast<float>(p.x - g_lastMouse.x) * scale;
         const float pitchDirection = g_body == 0 ? -1.0f : 1.0f;
         g_targetPitch = std::fmax(-kMaxPitch, std::fmin(kMaxPitch,
@@ -171,10 +177,11 @@ struct Window {
         HMENU bodies = CreatePopupMenu(), bar = CreateMenu();
         AppendMenuW(bodies, MF_STRING, kMenuEarth, L"&Earth\t1");
         AppendMenuW(bodies, MF_STRING, kMenuMoon, L"&Moon\t2");
+        AppendMenuW(bodies, MF_STRING, kMenuSun, L"&Sun\t3");
         AppendMenuW(bodies, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(bodies, MF_STRING, kMenuHold, L"&Keep Earth in frame (Moon view)");
         AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(bodies), L"&Body");
-        CheckMenuRadioItem(bar, kMenuEarth, kMenuMoon, kMenuEarth, MF_BYCOMMAND);
+        CheckMenuRadioItem(bar, kMenuEarth, kMenuSun, kMenuEarth, MF_BYCOMMAND);
         RECT r{0, 0, static_cast<LONG>(kWidth), static_cast<LONG>(kHeight)};
         AdjustWindowRect(&r, style, TRUE);
         const int w = r.right - r.left, h = r.bottom - r.top;
@@ -255,6 +262,7 @@ void Run(const Options& options) {
         frame.time = time;
         if (g_switched) {
             g_switched = false;
+            if ((frame.body == 2) != (g_body == 2)) ev = g_targetEv;
             frame.body = g_body;
             frame.holdEarth = g_holdEarth;
             frame.anchorTime = time;
