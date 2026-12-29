@@ -1,4 +1,4 @@
-# Solaar System Simulator
+# Solar System Simulator
 
 ## Preview (sped up because upload limits)
 
