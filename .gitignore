@@ -1,4 +1,6 @@
 build
-assets
 asset-cache
 build-web
+/assets/2k
+/assets/8k
+/assets/sky
