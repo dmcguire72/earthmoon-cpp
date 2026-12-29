@@ -1,8 +1,4 @@
-# Earth and Moon Simulator
-
-This program simulates the way the earth and moon look.
-
-Some things are very realistic, some things have not been considered yet.
+# Solaar System Simulator
 
 ## Preview (sped up because upload limits)
 
