@@ -21,6 +21,8 @@ except ImportError:
         'numpy pillow OpenEXR tifffile imagecodecs'
     )
 
+import stars
+
 Image.MAX_IMAGE_PIXELS = None
 
 EO = "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/"
@@ -328,14 +330,8 @@ def fetch_mercury(root: Path, cache: Path, size: str) -> None:
     print(f"writing {path.name} ...", flush=True)
     save(image, path)
 
-def fetch_sky(root: Path, cache: Path, web: bool = False) -> None:
-    extension = "webp" if web else "png"
-    path = root / "sky" / f"milkyway.{extension}"
-    if path.exists():
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
+def milky_way_linear(cache: Path) -> np.ndarray:
     source = download(MILKY_WAY, cache)
-    print(f"converting Milky Way to {extension.upper()} ...", flush=True)
     with OpenEXR.File(str(source)) as exr:
         channels = exr.channels()
         if "RGB" in channels:
@@ -345,12 +341,29 @@ def fetch_sky(root: Path, cache: Path, web: bool = False) -> None:
     linear = np.maximum(np.nan_to_num(linear), 0.0)
 
     linear *= 0.25 / max(float(np.percentile(linear[::8, ::8], 99.5)), 1e-6)
-    linear = np.minimum(linear, 1.0)
-    srgb = np.where(linear <= 0.0031308, linear * 12.92,
-                    1.055 * np.power(linear, 1 / 2.4) - 0.055) * 255.0
+    return np.minimum(linear, 1.0)
 
-    srgb += np.random.default_rng(0).random(srgb.shape, np.float32)
-    save(Image.fromarray(np.clip(srgb, 0, 255).astype(np.uint8)), path)
+def fetch_sky(root: Path, cache: Path, web: bool = False) -> None:
+    extension = "webp" if web else "png"
+    path = root / "sky" / f"milkyway.{extension}"
+    catalog = root / "sky" / "stars.bin"
+    need_image = not path.exists()
+    need_stars = not web and not catalog.exists()
+    if not need_image and not need_stars:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    linear = milky_way_linear(cache)
+    if need_image:
+        print(f"converting Milky Way to {extension.upper()} ...", flush=True)
+        srgb = np.where(linear <= 0.0031308, linear * 12.92,
+                        1.055 * np.power(linear, 1 / 2.4) - 0.055) * 255.0
+
+        srgb += np.random.default_rng(0).random(srgb.shape, np.float32)
+        save(Image.fromarray(np.clip(srgb, 0, 255).astype(np.uint8)), path)
+    if need_stars:
+        stars.build(catalog, download(stars.HIPPARCOS, cache),
+                    [download(url, cache) for url in stars.TYCHO],
+                    download(stars.TYCHO_SUPPLEMENT, cache), linear)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

@@ -83,7 +83,9 @@ float3 satelliteRadiance(float2 uv, int2 p) {
     uint seed = pixel ^ (asuint(time) * 0x27d4eb2du);
     float3 n = (hash3(seed) - hash3(seed ^ 0x5bd1e995u)) * 2.449;
     float3 albedo = max(l / SUN_E_OVER_PI, 0.0);
-    return l + n * sqrt(ABI_NOISE_FLOOR + ABI_NOISE_SLOPE * albedo) * SUN_E_OVER_PI;
+    float shutter = max(exposure, 1.0);
+    float3 variance = ABI_NOISE_FLOOR / (shutter * shutter) + ABI_NOISE_SLOPE * albedo / shutter;
+    return l + n * sqrt(variance) * SUN_E_OVER_PI;
 }
 
 float3 sunDirection() {
@@ -263,7 +265,7 @@ float3 solarLimb(float2 q, float3 right, float3 up, float pixel) {
     float outB = sunNoise(body * (12.0 + r * 3.5 - phaseB * 6.0));
     float outflow = 0.70 + 0.60 * lerp(outB, outA, weightA);
     float streamers = 0.45 + 1.6 * rays * rays * outflow * lerp(1.0, 0.4, abs(body.y));
-    light += SUN_CENTRE_RADIANCE * profile * streamers * float3(0.95, 0.97, 1.0);
+    light += SUN_CENTRE_RADIANCE * profile * streamers * float3(0.95, 0.97, 1.0) * smoothstep(6.0, 4.0, r);
     return light;
 }
 

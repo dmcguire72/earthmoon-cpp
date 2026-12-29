@@ -196,7 +196,7 @@ inline Camera ComputeCamera(const FrameState& f) {
         c.up = {sy * sp, cp, -cy * sp};
         c.forward = {-sy * cp, sp, cy * cp};
         c.center = {0, 0, 8.6035};
-        c.skyRight = c.right; c.skyUp = c.up; c.skyForward = c.forward;
+        c.skyRight = spinY(c.right, -spin); c.skyUp = spinY(c.up, -spin); c.skyForward = spinY(c.forward, -spin);
         c.moon = toView(moon);
         placeSun(spin);
         return c;

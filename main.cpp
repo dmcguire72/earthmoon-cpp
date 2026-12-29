@@ -66,7 +66,7 @@ std::filesystem::path ExeDirectory() {
     return std::filesystem::path(buffer).parent_path();
 }
 
-constexpr float kMinEv = -20.0f, kMaxEv = 10.0f, kEvPerNotch = 1.0f / 3.0f;
+constexpr float kMinEv = -20.0f, kMaxEv = 22.0f, kEvPerNotch = 1.0f / 3.0f;
 constexpr float kSunEv = -17.0f;
 float g_targetEv = 0.0f, g_planetEv = 0.0f;
 

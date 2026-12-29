@@ -11,6 +11,7 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 ## Features
 
 - Dynamic exposure (scrollwheel moves exposure by 1/3 stop)
+- Real stars: Hipparcos and Tycho-2 positions, V magnitudes and colors at true brightness relative to the Sun.
 - Native HDR/SDR Rendering
 - Peak-normalized ACES color toning pipeline
 - WGS84 Oblate Ellipsoid Earth (computes earth as it's actual shape)
@@ -37,5 +38,9 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 Mercury texture by [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), resized and converted to PNG.
 
 Zooming further into earth requires a Maptiler API key. See [Maptiler Terms and Conditions](https://www.maptiler.com/terms/).
+
+Stars are from the ESA [Hipparcos](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/239) and [Tycho-2](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/259) catalogues, downloaded from CDS.
+
+Tycho-2 is licensed for use under as CC BY-NC 3.0 IGO.
 
 All other imagery used is from NASA.

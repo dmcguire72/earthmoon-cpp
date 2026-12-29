@@ -23,6 +23,7 @@
 #include "maptiles.h"
 #include "camera.h"
 #include "shader_compiler.h"
+#include "starfield.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -30,6 +31,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr UINT kSphereVertices = 96 * 48 * 6;
+constexpr DXGI_FORMAT kSceneFormat = DXGI_FORMAT_R32G32B32A32_FLOAT;
 
 struct Constants {
     float time, width, height, exposure;
@@ -154,6 +156,8 @@ private:
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<ID3D11RenderTargetView> backRtv;
     std::unique_ptr<MapOverlay> map;
+    std::unique_ptr<StarField> stars;
+    ComPtr<ID3D11Buffer> skyCb;
     float mapScale = 1.0f;
     bool mapSrgb = false;
     float mapWidth = 0.0f, mapHeight = 0.0f;
@@ -251,6 +255,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         {"venus.hlsl", {{"venusPs", "ps_4_0"}}},
         {"mercury.hlsl", {{"mercuryPs", "ps_4_0"}}},
         {"sky.hlsl", {{"skyPs", "ps_4_0"}}},
+        {"stars.hlsl", {{"starVs", "vs_4_0"}, {"starPs", "ps_4_0"}}},
         {"sphere.hlsl", {{"vs", "vs_4_0"}, {"moonVs", "vs_4_0"}}},
         {"fullscreen.hlsl", {{"skyVs", "vs_4_0"}}},
         {"bloom.hlsl", {{"bloomExtractPs", "ps_4_0"}, {"bloomDownsamplePs", "ps_4_0"},
@@ -322,7 +327,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
 
     UINT quality = 0;
     const UINT samples = SUCCEEDED(device->CheckMultisampleQualityLevels(
-        DXGI_FORMAT_R16G16B16A16_FLOAT, 4, &quality)) && quality > 0 ? 4u : 1u;
+        kSceneFormat, 4, &quality)) && quality > 0 ? 4u : 1u;
     dd.SampleDesc.Count = samples;
     dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
     ComPtr<ID3D11Texture2D> depth;
@@ -370,15 +375,28 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
                                  config.rootDir / "assets" / "sky" / file, true);
     }
 
+    loading("Loading star catalog...");
+    stars = std::make_unique<StarField>(device.Get(), config.rootDir / "assets" / "sky" / "stars.bin",
+                                        blobs.at("starVs").Get(), blobs.at("starPs").Get());
+    {
+        const float sky[4] = {stars->MilkyWayRadiance(), 0.0f, 0.0f, 0.0f};
+        D3D11_BUFFER_DESC bufferDesc{};
+        bufferDesc.ByteWidth = sizeof sky;
+        bufferDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        const D3D11_SUBRESOURCE_DATA data{sky, 0, 0};
+        Check(device->CreateBuffer(&bufferDesc, &data, &skyCb), "CreateSkyBuffer");
+        context->PSSetConstantBuffers(1, 1, skyCb.GetAddressOf());
+    }
+
     constexpr UINT kAuroraWidth = 1024, kAuroraHeight = 512;
-    scene = MakeTarget(device.Get(), config.width, config.height);
+    scene = MakeTarget(device.Get(), config.width, config.height, kSceneFormat);
     scene.rtv->GetResource(&sceneResolved);
     {
         D3D11_TEXTURE2D_DESC td{};
         td.Width = config.width;
         td.Height = config.height;
         td.MipLevels = td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        td.Format = kSceneFormat;
         td.SampleDesc.Count = samples;
         td.BindFlags = D3D11_BIND_RENDER_TARGET;
         Check(device->CreateTexture2D(&td, nullptr, &sceneSamples), "CreateSceneSamples");
@@ -584,6 +602,8 @@ void D3D11Renderer::Render(const FrameState& frame) {
     if (frame.body != 2) {
         context->VSSetShader(skyVs.Get(), nullptr, 0);
         Fullscreen(skyPs);
+        stars->Draw(context.Get(), cam, frame, mainViewport.Width, mainViewport.Height);
+        context->VSSetShader(skyVs.Get(), nullptr, 0);
     }
 
     if (planetView) {
@@ -612,7 +632,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     auroraWriteIndex ^= 1;
     context->OMSetRenderTargets(0, nullptr, nullptr);
     context->ResolveSubresource(sceneResolved.Get(), 0, sceneSamples.Get(), 0,
-                                DXGI_FORMAT_R16G16B16A16_FLOAT);
+                                kSceneFormat);
     context->VSSetShader(skyVs.Get(), nullptr, 0);
     context->RSSetViewports(1, &bloomViewports[0]);
     SetTarget(bloom[0].rtv, nullptr);
