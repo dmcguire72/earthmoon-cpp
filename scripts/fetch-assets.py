@@ -10,28 +10,59 @@ from pathlib import Path
 from urllib.parse import quote
 
 try:
+    import imagecodecs
     import numpy as np
     import OpenEXR
+    import tifffile
     from PIL import Image
 except ImportError:
-    sys.exit(f'error: run "{sys.executable}" -m pip install numpy pillow OpenEXR')
+    sys.exit(
+        f'error: run "{sys.executable}" -m pip install '
+        'numpy pillow OpenEXR tifffile imagecodecs'
+    )
 
 Image.MAX_IMAGE_PIXELS = None
 
 EO = "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/"
 SVS = "https://svs.gsfc.nasa.gov/vis/a000000/"
-DAY = EO + "bmng/bmng-topography/december/world.topo.200412.3x{}.jpg"
-NIGHT = EO + "imagerecords/144000/144898/BlackMarble_2016_3km.jpg"
+DAY_2K = EO + "bmng/bmng-topography/december/world.topo.200412.3x5400x2700_geo.tif"
+DAY_8K = EO + "bmng/bmng-topography/december/world.topo.200412.3x21600x10800.jpg"
+NIGHT = EO + "imagerecords/144000/144898/BlackMarble_2016_3km_geo.tif"
 CLOUD_ITEM = "VE-IMG-2432"
-ELEVATION = EO + "bmng/topography/gebco_08_rev_elev_21600x10800.jpg"
-MOON_COLOR = SVS + "a004700/a004720/lroc_color_poles_{}.tif"
-MOON_HEIGHT = "https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_16.IMG"
-MOON_DEM_SHAPE = (2880, 5760)
+ELEVATION = "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif"
+MOON_COLOR = "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_16bit_srgb_{}.tif"
+MOON_HEIGHT = "https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_{}.IMG"
 MILKY_WAY = SVS + "a004800/a004851/milkyway_2020_8k_gal.exr"
 
 SDO = "https://sdo.gsfc.nasa.gov/assets/img/browse/"
 SUN_DATES = [datetime.date(2024, 5, day) for day in (3, 9, 16, 23)]
 PROMINENCE_HEIGHT = 0.25
+
+def open_rgb_image(source: Path) -> Image.Image:
+    if source.suffix.lower() in (".tif", ".tiff"):
+        arr = tifffile.imread(str(source))[..., :3]
+        if arr.dtype != np.uint8:
+            scale = 65535.0 if arr.dtype == np.uint16 else 255.0
+            arr = np.clip(arr.astype(np.float32) * (255.0 / scale) + 0.5, 0, 255).astype(np.uint8)
+        return Image.fromarray(arr, mode="RGB")
+    with Image.open(source) as image:
+        return image.convert("RGB")
+
+def moon_color(source: Path, size: tuple) -> Image.Image:
+    arr = tifffile.imread(str(source))[..., :3]
+    scale = 65535.0 if arr.dtype == np.uint16 else 255.0
+    srgb = np.clip(arr.astype(np.float32) / scale, 0.0, 1.0)
+    if (srgb.shape[1], srgb.shape[0]) != size:
+        linear = np.where(srgb <= 0.04045, srgb / 12.92, np.power((srgb + 0.055) / 1.055, 2.4))
+        linear = np.stack([
+            np.asarray(Image.fromarray(linear[..., c]).resize(size, Image.LANCZOS), np.float32)
+            for c in range(3)
+        ], axis=-1)
+        linear = np.clip(linear, 0.0, 1.0)
+        srgb = np.where(linear <= 0.0031308, linear * 12.92,
+                        1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
+    out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
+    return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8))
 
 def download(url: str, cache: Path) -> Path:
     path = cache / url.rsplit("/", 1)[1]
@@ -188,6 +219,8 @@ def save(image: Image.Image, path: Path) -> None:
     partial.replace(path)
 
 def resized(source: Path, size: tuple, mode: str) -> Image.Image:
+    if mode == "RGB":
+        return open_rgb_image(source).resize(size, Image.LANCZOS)
     with Image.open(source) as image:
         return image.convert(mode).resize(size, Image.LANCZOS)
 
@@ -208,12 +241,12 @@ def normal_map(height_m: np.ndarray, radius_m: float, exaggeration: float) -> Im
     rgb = np.stack([nx / length, ny / length, 1.0 / length], axis=-1)
     return Image.fromarray((rgb * 127.0 + 128.5).astype(np.uint8))
 
-def height(source: Path, size: tuple) -> np.ndarray:
-    with Image.open(source) as image:
-        return np.asarray(image.convert("F").resize(size, Image.BILINEAR), np.float32)
+def earth_height(source: Path, size: tuple) -> np.ndarray:
+    raw = np.nan_to_num(tifffile.imread(str(source)).astype(np.float32), nan=0.0)
+    return np.array(Image.fromarray(raw, mode="F").resize(size, Image.BILINEAR), np.float32)
 
-def moon_height(source: Path, size: tuple) -> np.ndarray:
-    rows, cols = MOON_DEM_SHAPE
+def moon_height(source: Path, size: tuple, shape: tuple) -> np.ndarray:
+    rows, cols = shape
     expected_bytes = rows * cols * 2
     actual_bytes = source.stat().st_size
     if actual_bytes != expected_bytes:
@@ -226,7 +259,7 @@ def moon_height(source: Path, size: tuple) -> np.ndarray:
     raw = np.roll(raw, cols // 2, axis=1)
     if float(raw.max() - raw.min()) == 0.0:
         raise RuntimeError(f"moon heightmap {source} is constant: {raw.flat[0]}")
-    out = np.asarray(Image.fromarray(raw).resize(size, Image.BILINEAR), np.float32)
+    out = np.asarray(Image.fromarray(raw, mode="F").resize(size, Image.BILINEAR), np.float32)
     if float(out.max() - out.min()) == 0.0:
         raise RuntimeError(
             f"moon heightmap collapsed during resize: raw={raw.min()}..{raw.max()}"
@@ -246,14 +279,21 @@ def fetch(root: Path, cache: Path, size: str) -> None:
             print(f"writing {path.name} ...", flush=True)
             save(image, path)
 
+    cached_day = None
     def day():
-        return resized(download(DAY.format("21600x10800" if big else "5400x2700"), cache),
-                       dims, "RGB")
+        nonlocal cached_day
+        if cached_day is None:
+            cached_day = resized(download(DAY_8K if big else DAY_2K, cache), dims, "RGB")
+        return cached_day
 
+    cached_elev = None
     def elevation():
-        metres = height(download(ELEVATION, cache), dims) * (6400.0 / 255.0)
-        metres[metres < 60.0] = 0.0
-        return metres
+        nonlocal cached_elev
+        if cached_elev is None:
+            metres = earth_height(download(ELEVATION, cache), dims)
+            metres[metres < 1.0] = 0.0
+            cached_elev = metres
+        return cached_elev
 
     def water():
         rgb = np.asarray(day(), np.int16)
@@ -266,10 +306,14 @@ def fetch(root: Path, cache: Path, size: str) -> None:
     build("earth_water", water)
     build("earth_normal", lambda: normal_map(
         elevation(), 6371000.0, 12.0 if big else 20.0))
-    build("moon", lambda: resized(
-        download(MOON_COLOR.format("8k" if big else "2k"), cache), dims, "RGB"))
+    build("moon", lambda: moon_color(
+        download(MOON_COLOR.format("8k" if big else "4k"), cache), dims))
     build("moon_normal", lambda: normal_map(
-        moon_height(download(MOON_HEIGHT, cache), dims) * 0.5,
+        moon_height(
+            download(MOON_HEIGHT.format(64 if big else 16), cache),
+            dims,
+            (11520, 23040) if big else (2880, 5760),
+        ) * 0.5,
         1737400.0, 3.0 if big else 4.0))
 
 def fetch_sky(root: Path, cache: Path, web: bool = False) -> None:
@@ -308,11 +352,10 @@ def main() -> None:
         fetch_sky(args.out, cache, web=args.web)
         for size in args.sizes:
             fetch(args.out, cache, size)
-            if not args.web:  # the web build has no Sun yet
+            if not args.web:
                 fetch_sun(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
-
 
 if __name__ == "__main__":
     main()
