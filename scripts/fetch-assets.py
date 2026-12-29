@@ -33,6 +33,8 @@ ELEVATION = "https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_
 MOON_COLOR = "https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_16bit_srgb_{}.tif"
 MOON_HEIGHT = "https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_{}.IMG"
 MILKY_WAY = SVS + "a004800/a004851/milkyway_2020_8k_gal.exr"
+# Solar System Scope, CC BY 4.0
+MERCURY = "https://www.solarsystemscope.com/textures/download/{}_mercury.jpg"
 
 SDO = "https://sdo.gsfc.nasa.gov/assets/img/browse/"
 SUN_DATES = [datetime.date(2024, 5, day) for day in (3, 9, 16, 23)]
@@ -316,6 +318,16 @@ def fetch(root: Path, cache: Path, size: str) -> None:
         ) * 0.5,
         1737400.0, 3.0 if big else 4.0))
 
+def fetch_mercury(root: Path, cache: Path, size: str) -> None:
+    path = root / size / f"{size}_mercury.png"
+    if path.exists():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dims = (8192, 4096) if size == "8k" else (2048, 1024)
+    image = resized(download(MERCURY.format(size), cache), dims, "RGB")
+    print(f"writing {path.name} ...", flush=True)
+    save(image, path)
+
 def fetch_sky(root: Path, cache: Path, web: bool = False) -> None:
     extension = "webp" if web else "png"
     path = root / "sky" / f"milkyway.{extension}"
@@ -354,6 +366,7 @@ def main() -> None:
             fetch(args.out, cache, size)
             if not args.web:
                 fetch_sun(args.out, cache, size)
+                fetch_mercury(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
 

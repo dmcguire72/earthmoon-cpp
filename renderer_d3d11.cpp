@@ -13,6 +13,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -21,6 +22,7 @@
 #include "renderer.h"
 #include "maptiles.h"
 #include "camera.h"
+#include "shader_compiler.h"
 
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
@@ -37,8 +39,9 @@ struct Constants {
     float camera[7][4];
     float moonState[4];
     float sunFrame[3][4];
+    float planetSun[4];
 };
-static_assert(sizeof(Constants) == 240);
+static_assert(sizeof(Constants) == 256);
 
 void Check(HRESULT hr, const std::string& what) {
     if (FAILED(hr)) {
@@ -118,20 +121,6 @@ Target MakeTarget(ID3D11Device* device, UINT w, UINT h,
     return t;
 }
 
-ComPtr<ID3DBlob> Compile(const fs::path& file, const char* entry, const char* profile,
-                         UINT width, UINT height) {
-    const std::string xScale = "(2.0 * " + std::to_string(height) + ".0 / " +
-                               std::to_string(width) + ".0)";
-    const D3D_SHADER_MACRO macros[] = {{"SHADER_X_SCALE", xScale.c_str()}, {nullptr, nullptr}};
-    ComPtr<ID3DBlob> code, errors;
-    const HRESULT hr = D3DCompileFromFile(file.c_str(), macros, nullptr, entry, profile,
-                                          0, 0, &code, &errors);
-    if (FAILED(hr) && errors)
-        throw std::runtime_error(static_cast<const char*>(errors->GetBufferPointer()));
-    Check(hr, std::string("compiling ") + entry + " from " + file.u8string());
-    return code;
-}
-
 bool TrySetColorSpace(IDXGISwapChain* swap, DXGI_COLOR_SPACE_TYPE space) {
     ComPtr<IDXGISwapChain3> swap3;
     UINT support = 0;
@@ -176,10 +165,10 @@ private:
     ComPtr<ID3D11RenderTargetView> sceneSamplesRtv;
     Target auroraTargets[2];
     UINT auroraWriteIndex = 0;
-    ComPtr<ID3D11ShaderResourceView> sunLutSrv;
+    ComPtr<ID3D11ShaderResourceView> sunLutSrv, mercuryTexture;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, skyVs, toneMapVs;
-    ComPtr<ID3D11PixelShader> ps, atmosPs, skyPs, auroraFootprintPs;
+    ComPtr<ID3D11PixelShader> earthPs, moonPs, mercuryPs, venusPs, atmosPs, skyPs, auroraFootprintPs;
     ComPtr<ID3D11PixelShader> extractPs, downsamplePs, upsamplePs, toneMapPs;
     ComPtr<ID3D11BlendState> blend, addBlend;
     ComPtr<ID3D11DepthStencilState> atmosDepth;
@@ -252,6 +241,70 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
                 reportedCS, maxNits, hdrActive, swapIsFloat, sdrColorSpaceSet);
     std::fflush(stdout);
 
+    const std::vector<ShaderFile> shaderFiles = {
+        {"earth.hlsl", {{"earthPs", "ps_4_0"}}},
+        {"tonemap.hlsl", {{"toneMapVs", "vs_4_0"}, {"toneMapPs", "ps_4_0"}}},
+        {"atmosphere.hlsl", {{"atmosPs", "ps_4_0"}}},
+        {"moon.hlsl", {{"moonPs", "ps_4_0"}}},
+        {"aurora_footprint.hlsl", {{"auroraFootprintPs", "ps_4_0"}}},
+        {"sun_lut.hlsl", {{"sunLutPs", "ps_4_0"}}},
+        {"venus.hlsl", {{"venusPs", "ps_4_0"}}},
+        {"mercury.hlsl", {{"mercuryPs", "ps_4_0"}}},
+        {"sky.hlsl", {{"skyPs", "ps_4_0"}}},
+        {"sphere.hlsl", {{"vs", "vs_4_0"}}},
+        {"fullscreen.hlsl", {{"skyVs", "vs_4_0"}}},
+        {"bloom.hlsl", {{"bloomExtractPs", "ps_4_0"}, {"bloomDownsamplePs", "ps_4_0"},
+                        {"bloomUpsamplePs", "ps_4_0"}}},
+    };
+    const std::size_t shaderCount = shaderFiles.size();
+    auto report = [&](std::size_t done, const std::string& status) {
+        return !config.onLoading || config.onLoading(done, shaderCount, status.c_str());
+    };
+
+    std::printf("compiling shaders ...\n");
+    std::fflush(stdout);
+    const std::string xScale = "(2.0 * " + std::to_string(config.height) + ".0 / " +
+                               std::to_string(config.width) + ".0)";
+    const D3D_SHADER_MACRO macros[] = {{"SHADER_X_SCALE", xScale.c_str()}, {nullptr, nullptr}};
+    const ShaderBlobs blobs = CompileShaders(config.rootDir / "shaders", shaderFiles, macros, [&](std::size_t done) {
+        return report(done, "Compiling shaders (" + std::to_string(done) + " of " +
+                                std::to_string(shaderCount) + ")...");
+    });
+    auto makeVs = [&](const char* entry) {
+        const auto& code = blobs.at(entry);
+        ComPtr<ID3D11VertexShader> shader;
+        Check(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(),
+                                         nullptr, &shader), entry);
+        return shader;
+    };
+    auto makePs = [&](const char* entry) {
+        const auto& code = blobs.at(entry);
+        ComPtr<ID3D11PixelShader> shader;
+        Check(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
+                                        nullptr, &shader), entry);
+        return shader;
+    };
+    vs = makeVs("vs");
+    skyVs = makeVs("skyVs");
+    toneMapVs = makeVs("toneMapVs");
+    earthPs = makePs("earthPs");
+    moonPs = makePs("moonPs");
+    mercuryPs = makePs("mercuryPs");
+    venusPs = makePs("venusPs");
+    atmosPs = makePs("atmosPs");
+    skyPs = makePs("skyPs");
+    extractPs = makePs("bloomExtractPs");
+    downsamplePs = makePs("bloomDownsamplePs");
+    upsamplePs = makePs("bloomUpsamplePs");
+    auroraFootprintPs = makePs("auroraFootprintPs");
+    toneMapPs = makePs("toneMapPs");
+    const auto sunLutPs = makePs("sunLutPs");
+
+    auto loading = [&](const char* status) {
+        if (!report(shaderCount, status)) throw LoadCancelled{};
+    };
+    loading("Loading textures...");
+
     ComPtr<ID3D11Texture2D> backBuffer;
     Check(swap->GetBuffer(0, IID_PPV_ARGS(&backBuffer)), "GetBuffer");
     Check(device->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv), "CreateRenderTargetView");
@@ -289,11 +342,13 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
             const std::string file = prefix + "_" + assets[i].name;
             std::printf("loading %s\n", file.c_str());
             std::fflush(stdout);
+            loading("Loading textures...");
             textures[i] = LoadTexture(wic.Get(), device.Get(), context.Get(), dir / file, assets[i].srgb);
         }
     }
 
     ComPtr<ID3D11ShaderResourceView> skyTexture, moonNormalTexture, sunTexture, prominenceTexture;
+    loading("Loading textures...");
     {
         ComPtr<IWICImagingFactory> wic;
         Check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
@@ -304,6 +359,9 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
             config.rootDir / "assets" / prefix / (prefix + "_sun.png"), false);
         prominenceTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
             config.rootDir / "assets" / prefix / (prefix + "_sun_prominence.png"), false);
+        loading("Loading textures...");
+        mercuryTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
+            config.rootDir / "assets" / prefix / (prefix + "_mercury.png"), true);
         const std::string file = "milkyway.png";
         std::printf("loading %s\n", file.c_str());
         std::fflush(stdout);
@@ -353,36 +411,6 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     lutSamp.ComparisonFunc = D3D11_COMPARISON_NEVER;
     lutSamp.MaxLOD = 1000.0f;
     Check(device->CreateSamplerState(&lutSamp, &lutSampler), "CreateLutSamplerState");
-
-    const fs::path shaderFile = config.rootDir / "shaders.hlsl";
-    auto makeVs = [&](const char* entry) {
-        const auto code = Compile(shaderFile, entry, "vs_4_0", config.width, config.height);
-        ComPtr<ID3D11VertexShader> shader;
-        Check(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(),
-                                         nullptr, &shader), entry);
-        return shader;
-    };
-    auto makePs = [&](const char* entry) {
-        const auto code = Compile(shaderFile, entry, "ps_4_0", config.width, config.height);
-        ComPtr<ID3D11PixelShader> shader;
-        Check(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
-                                        nullptr, &shader), entry);
-        return shader;
-    };
-    std::printf("compiling shaders ...\n");
-    std::fflush(stdout);
-    vs = makeVs("vs");
-    skyVs = makeVs("skyVs");
-    toneMapVs = makeVs("toneMapVs");
-    ps = makePs("ps");
-    atmosPs = makePs("atmosPs");
-    skyPs = makePs("skyPs");
-    extractPs = makePs("bloomExtractPs");
-    downsamplePs = makePs("bloomDownsamplePs");
-    upsamplePs = makePs("bloomUpsamplePs");
-    auroraFootprintPs = makePs("auroraFootprintPs");
-    toneMapPs = makePs("toneMapPs");
-    const auto sunLutPs = makePs("sunLutPs");
 
     D3D11_BLEND_DESC bd{};
     auto& rt = bd.RenderTarget[0];
@@ -446,6 +474,8 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     context->PSSetShaderResources(9, 1, moonNormalTexture.GetAddressOf());
     context->PSSetShaderResources(13, 1, sunTexture.GetAddressOf());
     context->PSSetShaderResources(14, 1, prominenceTexture.GetAddressOf());
+    context->PSSetShaderResources(15, 1, mercuryTexture.GetAddressOf());
+    loading("Preparing the first frame...");
     {
         constexpr UINT kSunLutWidth = 512, kSunLutHeight = 128, kSunLutDepth = 8;
         D3D11_TEXTURE3D_DESC td{};
@@ -520,6 +550,10 @@ void D3D11Renderer::Render(const FrameState& frame) {
         constants.sunFrame[i][1] = float(sunRows[i].y);
         constants.sunFrame[i][2] = float(sunRows[i].z);
     }
+    constants.planetSun[0] = float(cam.planetSun.x);
+    constants.planetSun[1] = float(cam.planetSun.y);
+    constants.planetSun[2] = float(cam.planetSun.z);
+    constants.planetSun[3] = float(cam.sunRadius);
     constants.deltaTime = dt;
     constants.resetAurora = firstFrame ? 1.0f : 0.0f;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
@@ -545,20 +579,30 @@ void D3D11Renderer::Render(const FrameState& frame) {
     context->ClearRenderTargetView(sceneSamplesRtv.Get(), black);
     context->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
 
+    const bool planetView = frame.body >= 3;
     if (frame.body != 2) {
-    context->VSSetShader(skyVs.Get(), nullptr, 0);
-    Fullscreen(skyPs);
+        context->VSSetShader(skyVs.Get(), nullptr, 0);
+        Fullscreen(skyPs);
+    }
 
-    context->VSSetShader(vs.Get(), nullptr, 0);
-    context->PSSetShader(ps.Get(), nullptr, 0);
-    context->Draw(kSphereVertices * 2, 0);
+    if (planetView) {
+        SetTarget(sceneSamplesRtv, nullptr);
+        context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
+        Fullscreen(frame.body == 3 ? mercuryPs : venusPs);
+        context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    } else if (frame.body != 2) {
+        context->VSSetShader(vs.Get(), nullptr, 0);
+        context->PSSetShader(earthPs.Get(), nullptr, 0);
+        context->Draw(kSphereVertices, 0);
+        context->PSSetShader(moonPs.Get(), nullptr, 0);
+        context->Draw(kSphereVertices, kSphereVertices);
 
-    context->PSSetShader(atmosPs.Get(), nullptr, 0);
-    context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
-    context->OMSetDepthStencilState(atmosDepth.Get(), 0);
-    context->Draw(kSphereVertices * 3, 0);
-    context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    context->OMSetDepthStencilState(nullptr, 0);
+        context->PSSetShader(atmosPs.Get(), nullptr, 0);
+        context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
+        context->OMSetDepthStencilState(atmosDepth.Get(), 0);
+        context->Draw(kSphereVertices * 3, 0);
+        context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+        context->OMSetDepthStencilState(nullptr, 0);
     }
 
     SetSrv(11, nullptr);

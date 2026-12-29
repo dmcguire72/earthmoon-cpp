@@ -27,15 +27,22 @@ else()
   set(CPR_USE_SYSTEM_CURL OFF)
   FetchContent_Declare(cpr GIT_REPOSITORY https://github.com/libcpr/cpr.git GIT_TAG 1.11.2)
   FetchContent_MakeAvailable(cpr)
-  add_executable(earth main.cpp renderer_d3d11.cpp maptiles.cpp)
-  target_link_libraries(earth PRIVATE cpr::cpr d3d11 d3dcompiler shell32 dxgi dxguid windowscodecs ole32 user32 gdi32)
+  add_executable(earth main.cpp renderer_d3d11.cpp maptiles.cpp loading_window.cpp shader_compiler.cpp)
+  target_link_libraries(earth PRIVATE cpr::cpr d3d11 d3dcompiler shell32 dxgi dxguid windowscodecs ole32 user32 gdi32 comctl32 dwmapi)
+  if(MSVC)
+    target_sources(earth PRIVATE earth.manifest)
+  endif()
   if(MINGW)
+    enable_language(RC)
+    target_sources(earth PRIVATE earth.rc)
     target_link_options(earth PRIVATE -municode -static)
   endif()
 
-  add_custom_command(TARGET earth POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_CURRENT_SOURCE_DIR}/shaders.hlsl $<TARGET_FILE_DIR:earth>/shaders.hlsl)
+  add_custom_target(shaders ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+            ${CMAKE_CURRENT_SOURCE_DIR}/shaders $<TARGET_FILE_DIR:earth>/shaders
+    VERBATIM)
+  add_dependencies(shaders earth)
 endif()
 
 option(EARTH_FETCH_8K "Also download the 8k textures" OFF)

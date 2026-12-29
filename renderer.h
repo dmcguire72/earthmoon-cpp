@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -12,7 +14,8 @@ struct RendererConfig {
     double paperWhite = 203.0;
     double peakNits = 0.0;
     bool satelliteView = true; // GOES-19 emulation
-    std::string mapApiKey;      // empty = no close-up imagery
+    std::string mapApiKey;     // empty = no close-up imagery
+    std::function<bool(std::size_t done, std::size_t total, const char* status)> onLoading;
 };
 
 struct FrameState {
@@ -21,10 +24,12 @@ struct FrameState {
     float cameraYaw = 0.0f;
     float cameraPitch = 0.0f;
     float zoom = 1.0f;        // 1 = full disk
-    int body = 0;             // 0 = Earth, 1 = Moon, 2 = Sun
+    int body = 0;             // 0 = Earth, 1 = Moon, 2 = Sun, 3 = Mercury, 4 = Venus
     bool holdEarth = false;   // follow the Moon so Earth stays in frame
     float anchorTime = 0.0f;  // when the Moon view was opened
 };
+
+struct LoadCancelled {};
 
 class Renderer {
 public:

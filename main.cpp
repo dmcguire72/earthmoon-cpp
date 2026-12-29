@@ -6,6 +6,7 @@
 #define _UNICODE
 #endif
 #include <windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "loading_window.h"
 #include "renderer.h"
 
 namespace {
@@ -74,6 +76,7 @@ float g_maxZoom = 6.0f;
 bool g_logoAvailable = false;
 constexpr float kMinZoom = 1.0f, kZoomPerNotch = 1.15f;
 constexpr float kRadiansPerPixel = 1.0f / 629.0f;
+constexpr float kPlanetRadiansPerPixel = 1.0f / 250.0f;
 constexpr float kSunRadiansPerPixel = 1.0f / 216.0f, kMaxSunZoom = 12.0f;
 float g_targetYaw = 0.0f, g_targetPitch = 0.0f, g_targetZoom = 1.0f;
 POINT g_lastMouse{};
@@ -81,7 +84,7 @@ bool g_dragging = false;
 POINT g_pressed{};
 int g_body = 0;
 bool g_holdEarth = false, g_switched = false;
-constexpr UINT kMenuEarth = 1, kMenuMoon = 2, kMenuSun = 3, kMenuHold = 4;
+constexpr UINT kMenuEarth = 1, kMenuMoon = 2, kMenuSun = 3, kMenuMercury = 4, kMenuVenus = 5, kMenuHold = 10;
 
 void Select(HWND hwnd, UINT id) {
     if (id == kMenuHold) {
@@ -92,7 +95,7 @@ void Select(HWND hwnd, UINT id) {
         if (body == 2 && g_body != 2) { g_planetEv = g_targetEv; g_targetEv = kSunEv; }
         if (body != 2 && g_body == 2) g_targetEv = g_planetEv;
         g_body = body;
-        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuSun, id, MF_BYCOMMAND);
+        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuVenus, id, MF_BYCOMMAND);
     }
     g_targetYaw = g_targetPitch = 0.0f;
     g_targetZoom = 1.0f;
@@ -107,7 +110,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEWHEEL) {
         const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
         if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) {
-            const float maxZoom = g_body == 2 ? kMaxSunZoom : g_body == 1 ? 8.0f : g_maxZoom;
+            const float maxZoom = g_body == 2 ? kMaxSunZoom : g_body == 0 ? g_maxZoom : 8.0f;
             g_targetZoom = std::fmax(kMinZoom, std::fmin(maxZoom,
                 g_targetZoom * std::pow(kZoomPerNotch, notches)));
         } else {
@@ -119,7 +122,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Select(hwnd, LOWORD(wp));
         return 0;
     }
-    if (msg == WM_KEYDOWN && wp >= '1' && wp <= '3') {
+    if (msg == WM_KEYDOWN && wp >= '1' && wp <= '5') {
         Select(hwnd, kMenuEarth + static_cast<UINT>(wp - '1'));
         return 0;
     }
@@ -141,7 +144,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_MOUSEMOVE && g_dragging) {
-        const float scale = (g_body == 2 ? kSunRadiansPerPixel : kRadiansPerPixel) / g_targetZoom;
+        const float perPixel = g_body == 2 ? kSunRadiansPerPixel
+                             : g_body >= 3 ? kPlanetRadiansPerPixel : kRadiansPerPixel;
+        const float scale = perPixel / g_targetZoom;
         g_targetYaw -= static_cast<float>(p.x - g_lastMouse.x) * scale;
         const float pitchDirection = g_body == 0 ? -1.0f : 1.0f;
         g_targetPitch = std::fmax(-kMaxPitch, std::fmin(kMaxPitch,
@@ -178,10 +183,12 @@ struct Window {
         AppendMenuW(bodies, MF_STRING, kMenuEarth, L"&Earth\t1");
         AppendMenuW(bodies, MF_STRING, kMenuMoon, L"&Moon\t2");
         AppendMenuW(bodies, MF_STRING, kMenuSun, L"&Sun\t3");
+        AppendMenuW(bodies, MF_STRING, kMenuMercury, L"Me&rcury\t4");
+        AppendMenuW(bodies, MF_STRING, kMenuVenus, L"&Venus\t5");
         AppendMenuW(bodies, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(bodies, MF_STRING, kMenuHold, L"&Keep Earth in frame (Moon view)");
         AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(bodies), L"&Body");
-        CheckMenuRadioItem(bar, kMenuEarth, kMenuSun, kMenuEarth, MF_BYCOMMAND);
+        CheckMenuRadioItem(bar, kMenuEarth, kMenuVenus, kMenuEarth, MF_BYCOMMAND);
         RECT r{0, 0, static_cast<LONG>(kWidth), static_cast<LONG>(kHeight)};
         AdjustWindowRect(&r, style, TRUE);
         const int w = r.right - r.left, h = r.bottom - r.top;
@@ -192,7 +199,15 @@ struct Window {
         hwnd = CreateWindowExW(0, wc.lpszClassName, L"Space Simulator", style,
                                x, y, w, h, nullptr, bar, wc.hInstance, nullptr);
         if (!hwnd) throw std::runtime_error("CreateWindow failed.");
+    }
+
+    void Reveal(Renderer& renderer, const FrameState& frame) {
+        auto cloak = [this](BOOL on) { DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &on, sizeof on); };
+        cloak(TRUE);
         ShowWindow(hwnd, SW_SHOW);
+        renderer.Render(frame);
+        DwmFlush();
+        cloak(FALSE);
     }
     ~Window() { if (hwnd) DestroyWindow(hwnd); }
 };
@@ -240,11 +255,19 @@ void Run(const Options& options) {
                 (config.rootDir / "settings.ini").string().c_str());
     if (problem) SetWindowTextA(window.hwnd, (std::string("Space Simulator - map off: ") + problem).c_str());
 
-    const std::unique_ptr<Renderer> renderer = D3D11RendererFactory(window.hwnd, config);
+    std::unique_ptr<Renderer> renderer;
+    FrameState frame;
+    {
+        LoadingWindow loading(L"Space Simulator");
+        config.onLoading = [&](std::size_t done, std::size_t total, const char* status) {
+            return loading.Update(done, total, status);
+        };
+        renderer = D3D11RendererFactory(window.hwnd, config);
+        window.Reveal(*renderer, frame);
+    }
 
     const auto start = std::chrono::steady_clock::now();
     float ev = 0.0f;
-    FrameState frame;
     for (;;) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -280,6 +303,8 @@ void Run(const Options& options) {
 int wmain(int argc, wchar_t** argv) {
     try {
         Run(ParseArgs(argc, argv));
+        return 0;
+    } catch (const LoadCancelled&) {
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
