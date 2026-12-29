@@ -53,3 +53,7 @@ V vs(uint id : SV_VertexID) {
     o.body = body;
     return o;
 }
+
+V moonVs(uint id : SV_VertexID) {
+    return vs(id + SLICES * STACKS * 6);
+}

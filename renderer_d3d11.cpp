@@ -167,7 +167,7 @@ private:
     UINT auroraWriteIndex = 0;
     ComPtr<ID3D11ShaderResourceView> sunLutSrv, mercuryTexture;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
-    ComPtr<ID3D11VertexShader> vs, skyVs, toneMapVs;
+    ComPtr<ID3D11VertexShader> vs, moonVs, skyVs, toneMapVs;
     ComPtr<ID3D11PixelShader> earthPs, moonPs, mercuryPs, venusPs, atmosPs, skyPs, auroraFootprintPs;
     ComPtr<ID3D11PixelShader> extractPs, downsamplePs, upsamplePs, toneMapPs;
     ComPtr<ID3D11BlendState> blend, addBlend;
@@ -251,7 +251,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         {"venus.hlsl", {{"venusPs", "ps_4_0"}}},
         {"mercury.hlsl", {{"mercuryPs", "ps_4_0"}}},
         {"sky.hlsl", {{"skyPs", "ps_4_0"}}},
-        {"sphere.hlsl", {{"vs", "vs_4_0"}}},
+        {"sphere.hlsl", {{"vs", "vs_4_0"}, {"moonVs", "vs_4_0"}}},
         {"fullscreen.hlsl", {{"skyVs", "vs_4_0"}}},
         {"bloom.hlsl", {{"bloomExtractPs", "ps_4_0"}, {"bloomDownsamplePs", "ps_4_0"},
                         {"bloomUpsamplePs", "ps_4_0"}}},
@@ -285,6 +285,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         return shader;
     };
     vs = makeVs("vs");
+    moonVs = makeVs("moonVs");
     skyVs = makeVs("skyVs");
     toneMapVs = makeVs("toneMapVs");
     earthPs = makePs("earthPs");
@@ -594,8 +595,10 @@ void D3D11Renderer::Render(const FrameState& frame) {
         context->VSSetShader(vs.Get(), nullptr, 0);
         context->PSSetShader(earthPs.Get(), nullptr, 0);
         context->Draw(kSphereVertices, 0);
+        context->VSSetShader(moonVs.Get(), nullptr, 0);
         context->PSSetShader(moonPs.Get(), nullptr, 0);
-        context->Draw(kSphereVertices, kSphereVertices);
+        context->Draw(kSphereVertices, 0);
+        context->VSSetShader(vs.Get(), nullptr, 0);
 
         context->PSSetShader(atmosPs.Get(), nullptr, 0);
         context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
