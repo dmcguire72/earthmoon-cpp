@@ -39,7 +39,7 @@ static const float TWO_PI = 2.0 * PI;
 static const uint SLICES = 96, STACKS = 48;
 
 static const float DAY_IN_SECOND = 86400.0;
-static const float TIME_SCALE = DAY_IN_SECOND / 5;
+static const float TIME_SCALE = DAY_IN_SECOND / 15.0;
 
 static const float BUMPINESS = 1.35;
 

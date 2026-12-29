@@ -11,7 +11,7 @@ struct Camera { Vec3 right, up, forward, center, skyRight, skyUp, skyForward;
 };
 
 namespace camera {
-constexpr double kPi = 3.14159265358979, kTau = 2 * kPi, kKm = 4900.769, kDay = 86400.0;
+constexpr double kPi = 3.14159265358979, kTau = 2 * kPi, kKm = 4900.769, kDay = 86400.0, kTimeScale = 5760.0;
 inline Vec3 spinY(Vec3 v, double a) {
     const double s = std::sin(a), c = std::cos(a);
     return {c * v.x - s * v.z, v.y, s * v.x + c * v.z};
@@ -39,7 +39,7 @@ inline Vec3 Moon(double t, double* faceAngle = nullptr) {
 inline Camera ComputeCamera(const FrameState& f) {
     using namespace camera;
     Camera c;
-    const double now = f.time * 43200.0;
+    const double now = f.time * kTimeScale;
     const double spin = -(1.5 * kPi + 7 * kPi / 182.15) - kTau * now / 86164.0905;
     double face = 0;
     const Vec3 moon = spinY(Moon(now, &face), spin);
@@ -57,7 +57,7 @@ inline Camera ComputeCamera(const FrameState& f) {
         return c;
     }
 
-    const Vec3 ref = Moon(f.holdEarth ? now : f.anchorTime * 43200.0);
+    const Vec3 ref = Moon(f.holdEarth ? now : f.anchorTime * kTimeScale);
 
     const double lon = std::atan2(ref.x, -ref.z) + 0.19 + f.cameraYaw;
     const double lat = std::clamp(std::asin(ref.y / std::sqrt(dot(ref, ref))) + f.cameraPitch, -1.5, 1.5);
