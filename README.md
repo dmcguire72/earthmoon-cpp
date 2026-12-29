@@ -4,6 +4,19 @@
 
 https://github.com/user-attachments/assets/0f1a115c-a7fa-438d-a3a4-b0a52c1a668a
 
+## Setup
+
+For now, only Windows is supported.
+
+First, build the project, using cmake:
+
+This will also fetch assets for you.
+
+```powershell
+cmake -B build
+cmake --build build
+```
+
 ## Performance
 
 On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K textures the GPU usage is in high 40s to low 60s, with total vram at about half.
@@ -35,12 +48,17 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 
 ## Credits
 
-Mercury texture by [Solar System Scope](https://www.solarsystemscope.com/textures/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), resized and converted to PNG.
+Zooming further into Earth requires a Maptiler API key ([Terms and Conditions](https://www.maptiler.com/terms/)). Final release will require a first-time download to meet the terms of some of the licenses below.
 
-Zooming further into earth requires a Maptiler API key. See [Maptiler Terms and Conditions](https://www.maptiler.com/terms/).
-
-Stars are from the ESA [Hipparcos](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/239) and [Tycho-2](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/259) catalogues, downloaded from CDS.
-
-Tycho-2 is licensed for use under as CC BY-NC 3.0 IGO.
-
-All other imagery used is from NASA.
+| Asset | Source & License | Files |
+| --- | --- | --- |
+| **Earth day** (`earth_day`, `earth_water`) | NASA Earth Observatory, Blue Marble Next Generation (Dec 2004) | [2k](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography/december/world.topo.200412.3x5400x2700_geo.tif), [8k](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography/december/world.topo.200412.3x21600x10800.jpg) |
+| **Earth night** (`earth_night`) | NASA Earth Observatory, Black Marble 2016 | [BlackMarble_2016_3km_geo.tif](https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/144000/144898/BlackMarble_2016_3km_geo.tif) |
+| **Earth clouds** (`earth_clouds`) | NASA Visible Earth, Blue Marble: Clouds (via Internet Archive) | [VE-IMG-2432](https://archive.org/details/VE-IMG-2432) ([metadata](https://archive.org/metadata/VE-IMG-2432)) |
+| **Earth elevation** (`earth_normal`, `earth_water`) | NOAA NCEI, ETOPO 2022 60s Surface Relief Model (Public Domain; DOI: [10.25921/fd45-gt74](https://doi.org/10.25921/fd45-gt74)) | [ETOPO_2022_v1_60s_N90W180_surface.tif](https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/60s_surface_elev_gtif/ETOPO_2022_v1_60s_N90W180_surface.tif) |
+| **Moon color** (`moon`) | [NASA SVS #4720](https://svs.gsfc.nasa.gov/4720/), CGI Moon Kit (LRO/LROC) | [4k](https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_16bit_srgb_4k.tif), [8k](https://assets.science.nasa.gov/content/dam/science/cds/svs/a000000/a004700/a004720/lroc_color_16bit_srgb_8k.tif) |
+| **Moon height** (`moon_normal`) | NASA LRO/LOLA GDR (hosted by MIT) | [LDEM_16.IMG](https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_16.IMG), [LDEM_64.IMG](https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_64.IMG) |
+| **Sun** (`sun`, `sun_prominence`) | NASA SDO browse archive (`HMIIF`, `0304`; May 3, 9, 16, & 23, 2024) | [03](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/03/), [09](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/09/), [16](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/16/), [23](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/23/) |
+| **Mercury** (`mercury`) | [Solar System Scope](https://www.solarsystemscope.com/textures/), resized + converted to PNG ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) | [2k](https://www.solarsystemscope.com/textures/download/2k_mercury.jpg), [8k](https://www.solarsystemscope.com/textures/download/8k_mercury.jpg) |
+| **Milky Way** (`milkyway`) | [NASA SVS #4851](https://svs.gsfc.nasa.gov/4851/), Deep Star Maps 2020 (built with ESA/Gaia/DPAC Gaia DR2) | [milkyway_2020_8k_gal.exr](https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/milkyway_2020_8k_gal.exr) |
+| **Stars** (`stars.bin`) | ESA [Hipparcos (I/239)](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/239) & [Tycho-2 (I/259)](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/259) ([CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/)), converted to a custom binary format | [hip_main.dat](https://vizier.cfa.harvard.edu/ftp/cats/I/239/hip_main.dat), [tyc2.dat.00–19.gz & suppl_1.dat.gz](https://vizier.cfa.harvard.edu/ftp/cats/I/259/) |
