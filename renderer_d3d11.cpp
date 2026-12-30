@@ -176,7 +176,7 @@ private:
     ComPtr<ID3D11RenderTargetView> sceneSamplesRtv;
     Target auroraTargets[2];
     UINT auroraWriteIndex = 0;
-    ComPtr<ID3D11ShaderResourceView> sunLutSrv, mercuryTexture;
+    ComPtr<ID3D11ShaderResourceView> sunLutSrv, mercuryTexture, mercuryNormalTexture;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, moonVs, skyVs, toneMapVs;
     ComPtr<ID3D11PixelShader> earthPs, moonPs, mercuryPs, venusPs, atmosPs, skyPs, auroraFootprintPs;
@@ -376,6 +376,8 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         loading("Loading textures...");
         mercuryTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
             config.rootDir / "assets" / prefix / (prefix + "_mercury.png"), true);
+        mercuryNormalTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
+            config.rootDir / "assets" / prefix / (prefix + "_mercury_normal.png"), false);
         skyTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
                                  config.rootDir / "assets" / "sky" / "milkyway.png", true);
     }
@@ -501,6 +503,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     context->PSSetShaderResources(13, 1, sunTexture.GetAddressOf());
     context->PSSetShaderResources(14, 1, prominenceTexture.GetAddressOf());
     context->PSSetShaderResources(15, 1, mercuryTexture.GetAddressOf());
+    context->PSSetShaderResources(16, 1, mercuryNormalTexture.GetAddressOf());
     loading("Preparing the first frame...");
     {
         constexpr UINT kSunLutWidth = 512, kSunLutHeight = 128, kSunLutDepth = 8;

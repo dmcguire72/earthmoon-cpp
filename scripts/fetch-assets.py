@@ -37,6 +37,8 @@ MOON_HEIGHT = "https://imbrium.mit.edu/DATA/LOLA_GDR/CYLINDRICAL/IMG/LDEM_{}.IMG
 MILKY_WAY = SVS + "a004800/a004851/milkyway_2020_8k_gal.exr"
 # Solar System Scope, CC BY 4.0
 MERCURY = "https://www.solarsystemscope.com/textures/download/{}_mercury.jpg"
+# MESSENGER stereo elevation model, 64 pixels per degree (USGS Astrogeology)
+MERCURY_HEIGHT = "https://planetarymaps.usgs.gov/mosaic/Mercury_Messenger_USGS_DEM_Global_665m_v2.tif"
 
 SDO = "https://sdo.gsfc.nasa.gov/assets/img/browse/"
 SUN_DATES = [datetime.date(2024, 5, day) for day in (3, 9, 16, 23)]
@@ -270,6 +272,13 @@ def moon_height(source: Path, size: tuple, shape: tuple) -> np.ndarray:
         )
     return out
 
+def mercury_height(source: Path, size: tuple) -> np.ndarray:
+    raw = tifffile.imread(str(source))
+    height = raw.astype(np.float32) * 0.5
+    height[raw == -32768] = 0.0
+    height = np.roll(height, height.shape[1] // 2, axis=1)
+    return np.array(Image.fromarray(height, mode="F").resize(size, Image.BILINEAR), np.float32)
+
 def fetch(root: Path, cache: Path, size: str) -> None:
     folder = root / size
     folder.mkdir(parents=True, exist_ok=True)
@@ -321,14 +330,23 @@ def fetch(root: Path, cache: Path, size: str) -> None:
         1737400.0, 3.0 if big else 4.0))
 
 def fetch_mercury(root: Path, cache: Path, size: str) -> None:
-    path = root / size / f"{size}_mercury.png"
-    if path.exists():
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    dims = (8192, 4096) if size == "8k" else (2048, 1024)
-    image = resized(download(MERCURY.format(size), cache), dims, "RGB")
-    print(f"writing {path.name} ...", flush=True)
-    save(image, path)
+    folder = root / size
+    folder.mkdir(parents=True, exist_ok=True)
+    big = size == "8k"
+    dims = (8192, 4096) if big else (2048, 1024)
+
+    color = folder / f"{size}_mercury.png"
+    if not color.exists():
+        image = resized(download(MERCURY.format(size), cache), dims, "RGB")
+        print(f"writing {color.name} ...", flush=True)
+        save(image, color)
+
+    normal = folder / f"{size}_mercury_normal.png"
+    if not normal.exists():
+        height = mercury_height(download(MERCURY_HEIGHT, cache), dims)
+        image = normal_map(height, 2439400.0, 3.0 if big else 4.0)
+        print(f"writing {normal.name} ...", flush=True)
+        save(image, normal)
 
 def milky_way_linear(cache: Path) -> np.ndarray:
     source = download(MILKY_WAY, cache)
