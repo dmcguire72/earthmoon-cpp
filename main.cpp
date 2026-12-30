@@ -32,8 +32,22 @@ struct Options {
     double paperWhite = 203.0;
     double peakNits = 0.0;
     bool satelliteView = true;
-    std::string date = "2026-12-28T17:00:00"; // UTC
+    std::string date; // UTC
 };
+
+std::string CurrentUtcDate() {
+    SYSTEMTIME st{};
+    GetSystemTime(&st);
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%04u-%02u-%02uT%02u:%02u:%02u",
+                  static_cast<unsigned>(st.wYear),
+                  static_cast<unsigned>(st.wMonth),
+                  static_cast<unsigned>(st.wDay),
+                  static_cast<unsigned>(st.wHour),
+                  static_cast<unsigned>(st.wMinute),
+                  static_cast<unsigned>(st.wSecond));
+    return buf;
+}
 
 Options ParseArgs(int argc, wchar_t** argv) {
     Options o;
@@ -62,6 +76,7 @@ Options ParseArgs(int argc, wchar_t** argv) {
     }
     if (!(o.paperWhite > 0.0)) throw std::runtime_error("--paper-white must be greater than zero.");
     if (!(o.peakNits >= 0.0)) throw std::runtime_error("--peak-nits cannot be negative.");
+    if (o.date.empty()) o.date = CurrentUtcDate();
     return o;
 }
 
