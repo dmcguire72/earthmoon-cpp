@@ -3,6 +3,7 @@
 #include "include/photometry.hlsli"
 #include "include/aurora_common.hlsli"
 #include "include/clouds.hlsli"
+#include "include/eclipse.hlsli"
 
 Texture2D earthMap : register(t0);
 Texture2D nightMap : register(t2);
@@ -56,18 +57,18 @@ float4 earthPs(V i) : SV_Target {
     float horizonCosine = dot(normal, sun);
     float solarCosine = dot(bumped, sun);
 
-    const float SUN_ANGULAR_RADIUS = 0.00465;
-    float horizonVisibility = solarDiskVisibility(horizonCosine, SUN_ANGULAR_RADIUS);
-    float sunVisibility = solarDiskVisibility(solarCosine, SUN_ANGULAR_RADIUS) * horizonVisibility;
-    float directIrradiance = solarDiskIrradiance(solarCosine, SUN_ANGULAR_RADIUS);
-    float cloudIrradiance = solarDiskIrradiance(horizonCosine, SUN_ANGULAR_RADIUS);
+    float sunAngularRadius = max(earthToSun.w, 1e-5);
+    float horizonVisibility = solarDiskVisibility(horizonCosine, sunAngularRadius);
+    float sunVisibility = solarDiskVisibility(solarCosine, sunAngularRadius) * horizonVisibility;
+    float directIrradiance = solarDiskIrradiance(solarCosine, sunAngularRadius);
+    float cloudIrradiance = solarDiskIrradiance(horizonCosine, sunAngularRadius);
 
     float twilightVisibility = smoothstep(-0.035, 0.018, solarCosine);
     float nightVisibility = 1.0 - twilightVisibility;
 
     float3 solarTransmittance = float3(0.0, 0.0, 0.0);
     float3 skylight = float3(0.0, 0.0, 0.0);
-    if (horizonCosine > -SUN_ANGULAR_RADIUS) {
+    if (horizonCosine > -sunAngularRadius) {
         float3 sampleSunDir = sun;
         if (horizonCosine < 0.0005) {
             float3 tangentSun = sun - normal * horizonCosine;
@@ -84,6 +85,10 @@ float4 earthPs(V i) : SV_Target {
         skylight = 0.5 * max(horizonCosine, 0.0) * exp(-(BETA_M_EXT * surfaceSunDepth.y + BETA_O * surfaceSunDepth.z))
                  * (1.0 - exp(-BETA_R * surfaceSunDepth.x));
     }
+
+    float eclipse = eclipseLight(surfacePosition);
+    solarTransmittance *= eclipse;
+    skylight *= eclipse;
     bool lit = horizonCosine > 0.0;
     float3 sunENU = float3(0.0, 0.0, 0.0);
     if (lit) sunENU = float3(dot(sun, normalize(east)), -dot(sun, normalize(south)), horizonCosine);
@@ -137,7 +142,7 @@ float4 earthPs(V i) : SV_Target {
                           (1.0 - smoothstep(0.012, 0.075, horizonCosine));
 
     float cloudShade = 1.0 - 0.4 * saturate(stormShadow - stormCover);
-    float3 cloudLight = 0.004 + 2.1 * (cloudIrradiance * solarTransmittance * cloudShade + skylight) + 0.05 * cloudTwilight;
+    float3 cloudLight = 0.004 + 2.1 * (cloudIrradiance * solarTransmittance * cloudShade + skylight) + 0.05 * cloudTwilight * eclipse;
     float cloudForward = pow(max(saturate(dot(-toCamera, sun)), 1e-6), 6.0)
                        * smoothstep(-0.12, 0.18, horizonCosine);
     cloudLight += cloudForward * 0.9 * solarTransmittance;

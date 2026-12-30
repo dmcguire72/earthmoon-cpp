@@ -109,6 +109,7 @@ SkyState Sky(double now) {
     double sun[3], moon[3];
     const double sunLt = Seen("SUN", et, sun);
     s.toSun = Unit(World(sun));
+    s.sunDistanceAu = vnorm_c(sun) / kAuKm;
     s.sunBody = BodyAxes("IAU_SUN", et - sunLt);
 
     const double moonLt = Seen("MOON", et, moon);

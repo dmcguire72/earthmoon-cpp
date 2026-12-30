@@ -11,6 +11,7 @@ struct EarthFrame { Vec3 x, y, z; };
 struct SkyState {
     EarthFrame earth;
     Vec3 toSun;
+    double sunDistanceAu;
     SunFrame sunBody;
     Vec3 moon;
     SunFrame moonBody;

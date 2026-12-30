@@ -122,6 +122,7 @@ inline SkyState Sky(double now) {
     s.earth = {spinY({1, 0, 0}, -spin), {0, 1, 0}, spinY({0, 0, 1}, -spin)};
     const double lambda = SunLongitude(now);
     s.toSun = fromEcliptic({std::cos(lambda), std::sin(lambda), 0});
+    s.sunDistanceAu = 1.000001 * (1 - 0.0167 * std::cos(lambda - 283.0 * kPi / 180));
     s.sunBody = camera::Sun(now);
     s.moon = Moon(now, &face);
     const double turn = face + kPi;
@@ -237,6 +238,7 @@ inline Camera ComputeCamera(const FrameState& f) {
         c.skyRight = fromEarthFixed(c.right); c.skyUp = fromEarthFixed(c.up); c.skyForward = fromEarthFixed(c.forward);
         c.moon = toView(moon);
         placeBodies(earthFixed);
+        c.sunRadius = 0.0046505 / sky.sunDistanceAu;
         return c;
     }
 

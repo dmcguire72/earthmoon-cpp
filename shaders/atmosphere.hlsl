@@ -1,6 +1,7 @@
 #include "include/interstage.hlsli"
 #include "include/transmittance.hlsli"
 #include "include/aurora.hlsli"
+#include "include/eclipse.hlsli"
 
 // how strong the atmosphere colors things behind it: 0 = dims, 1 = physical.
 static const float LIMB_TINT = 0.15;
@@ -70,7 +71,7 @@ AtmosOut atmosphereScattering(float3 viewRayDirection, float3 sunDir, float2 pix
 
                 float3 sunDepth = sunOpticalDepth(samplePoint, sunDir);
                 float3 sunExtinction = BETA_R * sunDepth.x + BETA_M_EXT * sunDepth.y + BETA_O * sunDepth.z;
-                float3 sunTransmittance = exp(-sunExtinction);
+                float3 sunTransmittance = exp(-sunExtinction) * eclipseLight(samplePoint);
 
                 float3 viewExtinction = BETA_R * opticalViewR + BETA_M_EXT * opticalViewM + BETA_O * opticalViewO;
                 float3 viewTransmittance = exp(-viewExtinction);

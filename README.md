@@ -25,6 +25,7 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 
 - Dynamic exposure (scrollwheel moves exposure by 1/3 stop)
 - Positions and orientations from NASA SPICE (CSPICE with DE440), including Earth orientation and lunar libration; `--date 2027-08-02T10:07:00` starts at any UTC time from March 1962 to 2099
+- Solar eclipses: the Moon casts its geometric umbra and penumbra on Earth.
 - Real stars: Hipparcos and Tycho-2 positions, V magnitudes and colors at true brightness relative to the Sun.
 - Native HDR/SDR Rendering
 - Peak-normalized ACES color toning pipeline

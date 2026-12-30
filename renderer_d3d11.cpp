@@ -626,6 +626,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
         row[1] = float(moonRows[i].y);
         row[2] = float(moonRows[i].z);
     }
+    constants.sunDirection[3] = float(cam.sunRadius);
     constants.deltaTime = dt;
     constants.resetAurora = firstFrame ? 1.0f : 0.0f;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);
