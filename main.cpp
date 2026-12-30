@@ -164,6 +164,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_CAPTURECHANGED) g_dragging = false;
+    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT &&
+        g_body == 0 && g_logoAvailable && g_targetZoom > 5.0f) {
+        POINT cursor{};
+        GetCursorPos(&cursor);
+        ScreenToClient(hwnd, &cursor);
+        if (cursor.x >= 10 && cursor.x < 150 &&
+            cursor.y >= static_cast<int>(kHeight) - 46 &&
+            cursor.y < static_cast<int>(kHeight) - 10) {
+            SetCursor(LoadCursor(nullptr, IDC_HAND));
+            return TRUE;
+        }
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
