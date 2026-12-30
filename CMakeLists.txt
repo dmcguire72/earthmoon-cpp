@@ -51,7 +51,7 @@ else()
     target_compile_options(cspice PRIVATE -w)
   endif()
 
-  add_executable(earth main.cpp renderer_d3d11.cpp maptiles.cpp loading_window.cpp shader_compiler.cpp starfield.cpp ephemeris.cpp)
+  add_executable(earth main.cpp renderer_d3d11.cpp maptiles.cpp loading_window.cpp shader_compiler.cpp starfield.cpp ephemeris.cpp export.cpp)
   target_compile_definitions(earth PRIVATE EARTH_SPICE)
   target_link_libraries(earth PRIVATE cpr::cpr cspice d3d11 d3dcompiler shell32 dxgi dxguid windowscodecs ole32 user32 gdi32 comctl32 dwmapi)
   if(MSVC)

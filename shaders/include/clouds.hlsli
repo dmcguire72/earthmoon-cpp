@@ -68,7 +68,7 @@ float3 shadowSource(float3 ground, float3 sunENU, float heightKm, out float path
 
 float cloudLayers(float2 uv, float3 sunENU, bool lit, float footprint, float2 dx, float2 dy,
                   out float tone, out float storms, out float shadow, out float stormShadow) {
-    float simTime = time * TIME_SCALE;
+    float simTime = moonState.w * TIME_SCALE;
     float3 ground = geoVector((0.5 - uv.y) * PI, (uv.x - 0.5) * TWO_PI);
 
     float3 high = ground, low = ground;

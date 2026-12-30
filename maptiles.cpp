@@ -229,6 +229,11 @@ MapOverlay::~MapOverlay() {
     for (auto& t : impl->workers) t.join();
 }
 
+bool MapOverlay::Busy() const {
+    std::lock_guard lock(impl->mutex);
+    return !impl->dead && (!impl->queue.empty() || !impl->busy.empty());
+}
+
 void MapOverlay::Draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, const FrameState& frame,
                       float width, float height, float scRgbScale, bool encodeSrgb) {
     Impl& m = *impl;
@@ -243,7 +248,8 @@ void MapOverlay::Draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* targ
 
     const double latC = -double(frame.cameraPitch);
     const double lat = std::clamp(std::atan(kA2OverB2 * std::tan(latC)), -1.48, 1.48);
-    const double kmPerPixel = 2.0 * 35790.0 * 0.15305 / frame.zoom / height;
+    const double covered = std::min({double(height), 720.0, 1280.0 * height / width});
+    const double kmPerPixel = 2.0 * 35790.0 * 0.15305 / frame.zoom / covered;
     const int z = std::clamp(int(std::floor(std::log2(156.543 * std::cos(lat) / kmPerPixel))), 4, 18);
     const int n = 1 << z;
     double u = (double(frame.cameraYaw) - kLonOffsetD) / (2.0 * kPiD) + 0.5;

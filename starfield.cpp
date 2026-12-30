@@ -95,7 +95,7 @@ StarField::StarField(ID3D11Device* device, const std::filesystem::path& file,
 
 void StarField::Draw(ID3D11DeviceContext* context, const Camera& cam, const FrameState& frame,
                      float width, float height) {
-    const double pixel = 2.0 * kTanHalfFov / height;
+    const double pixel = 2.0 * kTanHalfFov / std::min<double>(height, 720.0);
     const double peakAtZero = kSunIrradiance * std::pow(10.0, 0.4 * kSunV) /
                               (pixel * pixel * 2.0 * camera::kPi * kPsfSigma * kPsfSigma);
     const float limit = static_cast<float>(
@@ -103,7 +103,7 @@ void StarField::Draw(ID3D11DeviceContext* context, const Camera& cam, const Fram
 
     const double tanHalf = kTanHalfFov / frame.zoom;
     const double corner = std::atan(tanHalf * std::hypot(width / height, 1.0));
-    const double margin = std::atan(tanHalf * 2.0 * kMaxSpritePixels / height);
+    const double margin = std::atan(tanHalf * 2.0 * kMaxSpritePixels / std::min<double>(height, 720.0));
 
     const UINT stride = sizeof(Star), offset = 0;
     context->IASetInputLayout(layout.Get());

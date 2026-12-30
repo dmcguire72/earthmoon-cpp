@@ -20,12 +20,16 @@
 #include <string>
 
 #include "ephemeris.h"
+#include "export.h"
 #include "loading_window.h"
 #include "renderer.h"
 
 namespace {
 
-constexpr UINT kWidth = 1920, kHeight = 1080;
+constexpr UINT kWidth = 1280, kHeight = 720;
+
+constexpr float kMinEv = -20.0f, kMaxEv = 22.0f, kEvPerNotch = 1.0f / 3.0f;
+constexpr float kSunEv = -17.0f;
 
 struct Options {
     bool highRes = false;
@@ -33,6 +37,9 @@ struct Options {
     double peakNits = 0.0;
     bool satelliteView = true;
     std::string date; // UTC
+    bool render = false;
+    UINT width = 1920, height = 1080;
+    ExportOptions output;
 };
 
 std::string CurrentUtcDate() {
@@ -49,33 +56,80 @@ std::string CurrentUtcDate() {
     return buf;
 }
 
+const char* const kUsage =
+    "usage: earth [--high-res] [--no-satellite-view] [--date <utc>] [--paper-white <nits>] [--peak-nits <nits>]\n"
+    "       earth --render <file.png|jxr|avif|mp4|mkv|mov> [--hdr] [--size <W>x<H>]\n"
+    "             [--body earth|moon|sun|mercury|venus] [--lat <deg> --lon <deg>] [--zoom <z>] [--ev <stops>]\n"
+    "             [--duration <s>] [--fps <n>] [--speed <simulated s per video s>] [--ffmpeg <path>]";
+
 Options ParseArgs(int argc, wchar_t** argv) {
     Options o;
+    bool hasLat = false, hasLon = false, hasEv = false;
+    std::wstring renderOnly;
     for (int i = 1; i < argc; ++i) {
         const std::wstring a = argv[i];
-        auto number = [&](const char* name) {
-            const std::string error = std::string(name) + " requires a numeric value in nits.";
-            if (i + 1 >= argc) throw std::runtime_error(error);
-            const wchar_t* text = argv[++i];
+        const std::string name(a.begin(), a.end());
+        auto text = [&]() -> std::wstring {
+            if (i + 1 >= argc) throw std::runtime_error(name + " requires a value.");
+            return argv[++i];
+        };
+        auto number = [&](double low, double high) {
+            const std::wstring value = text();
             wchar_t* end = nullptr;
-            const double v = std::wcstod(text, &end);
-            if (end == text || *end != L'\0') throw std::runtime_error(error);
+            const double v = std::wcstod(value.c_str(), &end);
+            if (value.empty() || *end != L'\0' || !(v >= low && v <= high))
+                throw std::runtime_error(name + " requires a number from " + std::to_string(low) + " to " +
+                                         std::to_string(high) + ".");
             return v;
         };
+        ExportOptions& out = o.output;
         if (a == L"--high-res" || a == L"-HighRes") o.highRes = true;
         else if (a == L"--no-satellite-view") o.satelliteView = false;
         else if (a == L"--date") {
-            if (i + 1 >= argc) throw std::runtime_error("--date requires a UTC time, e.g. 2027-08-02T10:07:00.");
             o.date.clear();
-            for (const wchar_t ch : std::wstring(argv[++i])) o.date += ch < 128 ? static_cast<char>(ch) : '?';
+            for (const wchar_t ch : text()) o.date += ch < 128 ? static_cast<char>(ch) : '?';
         }
-        else if (a == L"--paper-white" || a == L"-PaperWhite") o.paperWhite = number("--paper-white");
-        else if (a == L"--peak-nits" || a == L"-PeakNits") o.peakNits = number("--peak-nits");
-        else throw std::runtime_error(
-            "unknown argument. usage: earth [--high-res] [--no-satellite-view] [--date <utc>] [--paper-white <nits>] [--peak-nits <nits>]");
+        else if (a == L"--paper-white" || a == L"-PaperWhite") o.paperWhite = number(1.0, 10000.0);
+        else if (a == L"--peak-nits" || a == L"-PeakNits") o.peakNits = number(0.0, 10000.0);
+        else if (a == L"--render") { o.render = true; out.output = text(); }
+        else {
+            if (renderOnly.empty()) renderOnly = a;
+            if (a == L"--hdr") out.hdr = true;
+            else if (a == L"--ffmpeg") out.ffmpeg = text();
+            else if (a == L"--lat") { out.latitude = number(-90.0, 90.0); hasLat = true; }
+            else if (a == L"--lon") { out.longitude = number(-360.0, 360.0); hasLon = true; }
+            else if (a == L"--zoom") out.zoom = number(1.0, 4000.0);
+            else if (a == L"--ev") { out.ev = number(kMinEv, kMaxEv); hasEv = true; }
+            else if (a == L"--duration") out.duration = number(0.001, 36000.0);
+            else if (a == L"--fps") out.fps = number(1.0, 240.0);
+            else if (a == L"--speed") out.speed = number(-1e9, 1e9);
+            else if (a == L"--body") {
+                const std::wstring body = text();
+                const wchar_t* const bodies[] = {L"earth", L"moon", L"sun", L"mercury", L"venus"};
+                out.body = -1;
+                for (int b = 0; b < 5; ++b)
+                    if (body == bodies[b]) out.body = b;
+                if (out.body < 0) throw std::runtime_error("--body must be earth, moon, sun, mercury or venus.");
+            }
+            else if (a == L"--size") {
+                const std::wstring size = text();
+                unsigned w = 0, h = 0;
+                wchar_t extra = 0;
+                if (std::swscanf(size.c_str(), L"%ux%u%lc", &w, &h, &extra) != 2 || w < 64 || h < 64 ||
+                    w > 7680 || h > 4320)
+                    throw std::runtime_error("--size is <width>x<height>, from 64x64 to 7680x4320.");
+                o.width = w;
+                o.height = h;
+            }
+            else throw std::runtime_error(std::string("unknown argument ") + name + "\n" + kUsage);
+        }
     }
     if (!(o.paperWhite > 0.0)) throw std::runtime_error("--paper-white must be greater than zero.");
-    if (!(o.peakNits >= 0.0)) throw std::runtime_error("--peak-nits cannot be negative.");
+    if (!o.render && !renderOnly.empty())
+        throw std::runtime_error(std::string(renderOnly.begin(), renderOnly.end()) + " only works with --render.\n" + kUsage);
+    if (hasLat != hasLon) throw std::runtime_error("--lat and --lon go together.");
+    o.output.aim = hasLat;
+    if (o.output.body == 2 && !hasEv) o.output.ev = kSunEv;
     if (o.date.empty()) o.date = CurrentUtcDate();
     return o;
 }
@@ -88,8 +142,6 @@ std::filesystem::path ExeDirectory() {
     return std::filesystem::path(buffer).parent_path();
 }
 
-constexpr float kMinEv = -20.0f, kMaxEv = 22.0f, kEvPerNotch = 1.0f / 3.0f;
-constexpr float kSunEv = -17.0f;
 float g_targetEv = 0.0f, g_planetEv = 0.0f;
 
 constexpr float kPi = 3.14159265f;
@@ -255,11 +307,10 @@ std::string ReadApiKey(const std::filesystem::path& file) {
 
 void Run(const Options& options) {
     SetProcessDPIAware();
-    Window window;
 
     RendererConfig config;
-    config.width = kWidth;
-    config.height = kHeight;
+    config.width = options.render ? options.width : kWidth;
+    config.height = options.render ? options.height : kHeight;
     config.rootDir = ExeDirectory();
     config.textureSet = options.highRes ? "8k" : "2k";
     config.paperWhite = options.paperWhite;
@@ -270,6 +321,12 @@ void Run(const Options& options) {
     g_logoAvailable = !config.mapApiKey.empty() &&
                       std::filesystem::exists(config.rootDir / "assets" / "maptiler_logo.png");
     std::printf("using %s textures.\n", config.textureSet.c_str());
+    if (options.render) {
+        ephemeris::Load(config.rootDir / "assets" / "kernels", options.date);
+        RunExport(config, options.output);
+        return;
+    }
+    Window window;
     ephemeris::Load(config.rootDir / "assets" / "kernels", options.date);
     std::printf("start date: %s UTC\n", options.date.c_str());
 

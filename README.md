@@ -43,6 +43,17 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
   - Sensor noise fitted to measured ABI signal-to-noise ratios
 - 4x MSAA
 
+## Render mode
+
+`earth --render <file>` draws into a headless buffer (no window) and saves an image or a video.
+
+```bash
+earth --render earth.png --date 2027-08-02T10:07:00 --lat 25.5 --lon 33.2 --size 3840x2160
+earth --render moon.jxr --hdr --body moon --lat 0 --lon 0 --date 2027-01-22T12:00:00
+earth --render day.mp4 --duration 15 --speed 5760
+earth --render day-hdr.mp4 --hdr --peak-nits 1000 --duration 15
+```
+
 ## Controls
 
 `1` Earth, `2` Moon, `3` Sun, `4` Mercury, `5` Venus (also in the Body menu). drag to orbit, scroll to change exposure, shift+scroll to zoom.

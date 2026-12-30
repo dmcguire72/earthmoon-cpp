@@ -1,7 +1,7 @@
 #include "include/constants.hlsli"
 
 static const float SUN_V = -26.74;
-static const float PSF_SIGMA = 0.6;          // pixels
+static const float PSF_SIGMA = 0.6;          // pixels of a 720-line frame
 static const float GLARE = 1.0e-3;           // lens scatter
 static const float GLARE_CORE_RAD = 0.002;
 static const float HALO_CUTOFF = 1.0e-3;
@@ -20,6 +20,10 @@ struct StarV {
     nointerpolation float radius : RADIUS;   // sprite half size in px
 };
 
+float pictureScale() {
+    return max(resolution.y / 720.0, 1.0);
+}
+
 float pixelAngle() {
     return 2.0 * GOES_TAN_HALF_FOV / (cameraZoom * resolution.y);
 }
@@ -37,7 +41,7 @@ StarV starVs(StarIn star, uint id : SV_VertexID) {
     float halo = sqrt(max(GLARE * irradiance * exposure / HALO_CUTOFF - GLARE_CORE_RAD * GLARE_CORE_RAD, 0.0));
 
     StarV o;
-    o.radius = clamp(halo / pixelAngle(), 2.5, MAX_SPRITE_PIXELS);
+    o.radius = clamp(halo / pixelAngle(), 2.5 * pictureScale(), MAX_SPRITE_PIXELS * pictureScale());
     o.offset = CORNERS[id] * o.radius;
     o.flux = irradiance * tint;
 
@@ -50,8 +54,9 @@ StarV starVs(StarIn star, uint id : SV_VertexID) {
 
 float4 starPs(StarV i) : SV_Target {
     float r2 = dot(i.offset, i.offset);
-    float pixel = 2.0 * GOES_TAN_HALF_FOV / resolution.y;
-    float core = exp(-r2 / (2.0 * PSF_SIGMA * PSF_SIGMA)) / (TWO_PI * PSF_SIGMA * PSF_SIGMA * pixel * pixel);
+    float pixel = 2.0 * GOES_TAN_HALF_FOV / (resolution.y / pictureScale());
+    float sigma = PSF_SIGMA * pictureScale();
+    float core = exp(-r2 / (2.0 * sigma * sigma)) / (TWO_PI * PSF_SIGMA * PSF_SIGMA * pixel * pixel);
 
     float angle2 = r2 * pixelAngle() * pixelAngle();
     float edge2 = i.radius * i.radius * pixelAngle() * pixelAngle();

@@ -174,7 +174,7 @@ AtmosOut venusPs(SkyV i) {
     float absLat  = abs(n.y);
     float latSign = (n.y >= 0.0) ? 1.0 : -1.0;
 
-    float turn = frac(time * TIME_SCALE / VENUS_CLOUD_PERIOD) * TWO_PI;
+    float turn = frac(moonState.w * TIME_SCALE / VENUS_CLOUD_PERIOD) * TWO_PI;
     float diffRate = 1.0 + 0.12 * (1.0 - n.y * n.y);
     float3 q = rotProgradeY(n, -(turn * diffRate));
 

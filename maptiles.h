@@ -10,6 +10,7 @@ public:
     ~MapOverlay();
     void Draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, const FrameState& frame,
               float width, float height, float scRgbScale, bool encodeSrgb);
+    bool Busy() const; // are tiles still being downloaded?
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

@@ -25,6 +25,8 @@
 #include "shader_compiler.h"
 #include "starfield.h"
 
+#include <cstring>
+
 using Microsoft::WRL::ComPtr;
 namespace fs = std::filesystem;
 
@@ -145,6 +147,8 @@ class D3D11Renderer final : public Renderer {
 public:
     D3D11Renderer(HWND window, const RendererConfig& config);
     void Render(const FrameState& frame) override;
+    bool Busy() const override { return mapDrawn && map->Busy(); }
+    void ReadFrame(std::vector<std::uint8_t>& pixels) override;
 
 private:
     void SetSrv(UINT slot, ID3D11ShaderResourceView* srv) {
@@ -167,6 +171,9 @@ private:
     std::unique_ptr<MapOverlay> map;
     std::unique_ptr<StarField> stars;
     ComPtr<ID3D11Buffer> skyCb;
+    ComPtr<ID3D11Texture2D> offscreenTarget, readback;
+    UINT outputBytesPerPixel = 4;
+    bool mapDrawn = false;
     float mapScale = 1.0f;
     bool mapSrgb = false;
     float mapWidth = 0.0f, mapHeight = 0.0f;
@@ -206,27 +213,36 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
-    auto createDevice = [&] {
-        return D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-            nullptr, 0, D3D11_SDK_VERSION, &sd, &swap, &device, nullptr, &context);
-    };
     bool swapIsFloat = true;
-    if (FAILED(createDevice())) {
-        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sd.BufferCount = 1;
-        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-        swap.Reset();
-        device.Reset();
-        context.Reset();
-        Check(createDevice(), "D3D11CreateDeviceAndSwapChain");
-        swapIsFloat = false;
+    if (config.offscreen) {
+        Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                D3D11_SDK_VERSION, &device, nullptr, &context), "D3D11CreateDevice");
+        swapIsFloat = config.offscreenHdr;
+    } else {
+        auto createDevice = [&] {
+            return D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION, &sd, &swap, &device, nullptr, &context);
+        };
+        if (FAILED(createDevice())) {
+            sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            sd.BufferCount = 1;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            swap.Reset();
+            device.Reset();
+            context.Reset();
+            Check(createDevice(), "D3D11CreateDeviceAndSwapChain");
+            swapIsFloat = false;
+        }
     }
 
     bool hdrActive = false, sdrColorSpaceSet = false;
     float maxNits = 100.0f;
     int reportedCS = -1;
 
-    if (swapIsFloat) {
+    if (config.offscreen) {
+        hdrActive = config.offscreenHdr;
+        maxNits = 1000.0f;
+    } else if (swapIsFloat) {
         ComPtr<IDXGIOutput> output;
         ComPtr<IDXGIOutput6> output6;
         DXGI_OUTPUT_DESC1 desc{};
@@ -321,7 +337,24 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     loading("Loading textures...");
 
     ComPtr<ID3D11Texture2D> backBuffer;
-    Check(swap->GetBuffer(0, IID_PPV_ARGS(&backBuffer)), "GetBuffer");
+    if (config.offscreen) {
+        D3D11_TEXTURE2D_DESC od{};
+        od.Width = config.width;
+        od.Height = config.height;
+        od.MipLevels = od.ArraySize = 1;
+        od.Format = config.offscreenHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+        od.SampleDesc.Count = 1;
+        od.BindFlags = D3D11_BIND_RENDER_TARGET;
+        Check(device->CreateTexture2D(&od, nullptr, &offscreenTarget), "CreateOffscreenTarget");
+        od.Usage = D3D11_USAGE_STAGING;
+        od.BindFlags = 0;
+        od.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        Check(device->CreateTexture2D(&od, nullptr, &readback), "CreateReadbackTexture");
+        outputBytesPerPixel = config.offscreenHdr ? 8 : 4;
+        backBuffer = offscreenTarget;
+    } else {
+        Check(swap->GetBuffer(0, IID_PPV_ARGS(&backBuffer)), "GetBuffer");
+    }
     Check(device->CreateRenderTargetView(backBuffer.Get(), nullptr, &backRtv), "CreateRenderTargetView");
     mapWidth = static_cast<float>(config.width);
     mapHeight = static_cast<float>(config.height);
@@ -555,10 +588,11 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
 void D3D11Renderer::Render(const FrameState& frame) {
     const float black[4] = {0, 0, 0, 1};
     const bool firstFrame = !hasPrevFrame;
-    const float dt = hasPrevFrame ? std::max(0.0f, std::min(0.1f, frame.time - prevTime)) : 0.0f;
-    prevTime = frame.time;
+    const float clock = frame.animation >= 0.0f ? frame.animation : frame.time;
+    const float dt = hasPrevFrame ? std::max(0.0f, std::min(0.1f, clock - prevTime)) : 0.0f;
+    prevTime = clock;
     hasPrevFrame = true;
-    constants.time = frame.time;
+    constants.time = clock;
     constants.exposure = frame.exposure;
     constants.cameraYaw = frame.cameraYaw;
     constants.cameraPitch = frame.cameraPitch;
@@ -569,7 +603,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
     constants.moonState[0] = float(cam.moon.x);
     constants.moonState[1] = float(cam.moon.y);
     constants.moonState[2] = float(cam.moon.z);
-    constants.moonState[3] = float(cam.moonSpin);
+    constants.moonState[3] = frame.time;
     for (int i = 0; i < 7; ++i) {
         constants.camera[i][0] = float(rows[i].x);
         constants.camera[i][1] = float(rows[i].y);
@@ -686,9 +720,22 @@ void D3D11Renderer::Render(const FrameState& frame) {
     SetSrv(6, nullptr);
     SetSrv(7, nullptr);
 
-    if (map && frame.body == 0) map->Draw(context.Get(), backRtv.Get(), frame, mapWidth, mapHeight, mapScale, mapSrgb);
+    mapDrawn = map && frame.body == 0;
+    if (mapDrawn) map->Draw(context.Get(), backRtv.Get(), frame, mapWidth, mapHeight, mapScale, mapSrgb);
 
-    Check(swap->Present(1, 0), "Present");
+    if (swap) Check(swap->Present(1, 0), "Present");
+}
+
+void D3D11Renderer::ReadFrame(std::vector<std::uint8_t>& pixels) {
+    if (!readback) throw std::logic_error("ReadFrame needs an offscreen renderer");
+    context->CopyResource(readback.Get(), offscreenTarget.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    Check(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped), "Map readback");
+    const std::size_t row = std::size_t(mapWidth) * outputBytesPerPixel, rows = std::size_t(mapHeight);
+    pixels.resize(row * rows);
+    for (std::size_t y = 0; y < rows; ++y)
+        std::memcpy(pixels.data() + y * row, static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch, row);
+    context->Unmap(readback.Get(), 0);
 }
 
 } // namespace
