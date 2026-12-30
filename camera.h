@@ -1,9 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include "ephemeris.h"
 #include "renderer.h"
-
-struct Vec3 { double x, y, z; };
 
 struct Camera { Vec3 right, up, forward, center, skyRight, skyUp, skyForward;
     Vec3 moon;
@@ -11,6 +10,8 @@ struct Camera { Vec3 right, up, forward, center, skyRight, skyUp, skyForward;
     Vec3 sunE0, sunAxis, sunE90;
     Vec3 planetSun{};
     double sunRadius = 0.0;
+    Vec3 moonE0{}, moonAxis{}, moonE90{};
+    Vec3 toSun{};
 };
 
 namespace camera {
@@ -49,8 +50,6 @@ inline double SunLongitude(double t) {
     const double M = start - perihelion + kTau * t / (365.2422 * kDay);
     return perihelion + M + 2 * 0.0167 * std::sin(M) + 1.25 * 0.0167 * 0.0167 * std::sin(2 * M);
 }
-
-struct SunFrame { Vec3 e0, axis, e90; };
 
 inline SunFrame Sun(double t) {
     const double incline = 7.25 * kPi / 180, node = 75.76 * kPi / 180;
@@ -113,24 +112,74 @@ inline SunFrame BodyFrame(const Spin& s, double days) {
 }
 }  // namespace camera
 
+#ifndef EARTH_SPICE
+namespace ephemeris {
+inline SkyState Sky(double now) {
+    using namespace camera;
+    const double spin = -(1.5 * kPi + 7 * kPi / 182.15) - kTau * now / 86164.0905;
+    double face = 0;
+    SkyState s;
+    s.earth = {spinY({1, 0, 0}, -spin), {0, 1, 0}, spinY({0, 0, 1}, -spin)};
+    const double lambda = SunLongitude(now);
+    s.toSun = fromEcliptic({std::cos(lambda), std::sin(lambda), 0});
+    s.sunBody = camera::Sun(now);
+    s.moon = Moon(now, &face);
+    const double turn = face + kPi;
+    s.moonBody = {{std::sin(turn), 0, -std::cos(turn)}, {0, 1, 0}, {std::cos(turn), 0, std::sin(turn)}};
+    return s;
+}
+
+inline PlanetState Planet(int body, double now) {
+    using namespace camera;
+    const bool mercury = body == 3;
+    const double days = kEpochDaysFromJ2000 + now / kDay;
+    const Vec3 planet = Heliocentric(mercury ? kMercuryOrbit : kVenusOrbit, days);
+    const double lambda = SunLongitude(now);
+    const double r = 1.000001 * (1 - 0.0167 * std::cos(lambda - 283.0 * kPi / 180));
+    const Vec3 earth{-r * std::cos(lambda), -r * std::sin(lambda), 0};
+    auto unit = [](Vec3 v) {
+        const double n = std::sqrt(dot(v, v));
+        return Vec3{v.x / n, v.y / n, v.z / n};
+    };
+    PlanetState p;
+    p.toEarth = unit(fromEcliptic({earth.x - planet.x, earth.y - planet.y, earth.z - planet.z}));
+    p.toSun = unit(fromEcliptic({-planet.x, -planet.y, -planet.z}));
+    p.sunDistanceAu = std::sqrt(dot(planet, planet));
+    p.body = BodyFrame(mercury ? kMercurySpin : kVenusSpin, days);
+    return p;
+}
+}  // namespace ephemeris
+#endif
+
 inline Camera ComputeCamera(const FrameState& f) {
     using namespace camera;
     Camera c;
     const double now = f.time * kTimeScale;
-    const double spin = -(1.5 * kPi + 7 * kPi / 182.15) - kTau * now / 86164.0905;
-    double face = 0;
-    const Vec3 moon = spinY(Moon(now, &face), spin);
-    c.moonSpin = std::fmod(face + spin + kPi, kTau);
-    auto toView = [&c](Vec3 v) { return Vec3{dot(v, c.right), dot(v, c.up), dot(v, c.forward)}; };
-    const SunFrame sun = Sun(now);
-    auto placeSun = [&](double earthSpin) {
-        c.sunE0 = toView(spinY(sun.e0, earthSpin));
-        c.sunAxis = toView(spinY(sun.axis, earthSpin));
-        c.sunE90 = toView(spinY(sun.e90, earthSpin));
+    const SkyState sky = ephemeris::Sky(now);
+
+    auto earthFixed = [&](Vec3 v) { return Vec3{dot(v, sky.earth.x), dot(v, sky.earth.y), dot(v, sky.earth.z)}; };
+    auto fromEarthFixed = [&](Vec3 v) {
+        const EarthFrame& e = sky.earth;
+        return Vec3{v.x * e.x.x + v.y * e.y.x + v.z * e.z.x, v.x * e.x.y + v.y * e.y.y + v.z * e.z.y,
+                    v.x * e.x.z + v.y * e.y.z + v.z * e.z.z};
     };
+    auto toView = [&c](Vec3 v) { return Vec3{dot(v, c.right), dot(v, c.up), dot(v, c.forward)}; };
+    const Vec3 moon = earthFixed(sky.moon);
+    const Vec3 moonPrime = earthFixed(sky.moonBody.e0);
+    c.moonSpin = std::atan2(moonPrime.x, -moonPrime.z);
+
+    auto placeBodies = [&](auto turn) {
+        c.moonE0 = toView(turn(sky.moonBody.e0));
+        c.moonAxis = toView(turn(sky.moonBody.axis));
+        c.moonE90 = toView(turn(sky.moonBody.e90));
+        c.toSun = toView(turn(sky.toSun));
+        c.sunE0 = toView(turn(sky.sunBody.e0));
+        c.sunAxis = toView(turn(sky.sunBody.axis));
+        c.sunE90 = toView(turn(sky.sunBody.e90));
+    };
+    const SunFrame& sun = sky.sunBody;
     if (f.body == 2) {
-        const double lambda = SunLongitude(now);
-        const Vec3 earth = fromEcliptic({-std::cos(lambda), -std::sin(lambda), 0});
+        const Vec3 earth{-sky.toSun.x, -sky.toSun.y, -sky.toSun.z};
         const double lon = std::atan2(dot(earth, sun.e90), dot(earth, sun.e0)) + f.cameraYaw;
         const double lat = std::clamp(std::asin(dot(earth, sun.axis)) + f.cameraPitch, -1.55, 1.55);
         auto around = [&](double a, double b) {
@@ -146,25 +195,14 @@ inline Camera ComputeCamera(const FrameState& f) {
                 c.forward.x * c.right.y - c.forward.y * c.right.x};
         c.skyRight = c.right; c.skyUp = c.up; c.skyForward = c.forward;
         c.center = {0, 0, 8.6035};
-        c.moon = toView(moon);
-        placeSun(0.0);
+        c.moon = toView(sky.moon);
+        placeBodies([](Vec3 v) { return v; });
         return c;
     }
     if (f.body == 3 || f.body == 4) {
-        const bool mercury = f.body == 3;
-        const double days = kEpochDaysFromJ2000 + now / kDay;
-        const Vec3 planet = Heliocentric(mercury ? kMercuryOrbit : kVenusOrbit, days);
-
-        const double lambda = SunLongitude(now);
-        const double M = lambda - 283.0 * kPi / 180;
-        const double r = 1.000001 * (1 - 0.0167 * std::cos(M));
-        const Vec3 earth{-r * std::cos(lambda), -r * std::sin(lambda), 0};
-        auto unit = [](Vec3 v) {
-            const double n = std::sqrt(dot(v, v));
-            return Vec3{v.x / n, v.y / n, v.z / n};
-        };
-        const Vec3 toEarth = unit(fromEcliptic({earth.x - planet.x, earth.y - planet.y, earth.z - planet.z}));
-        const SunFrame body = BodyFrame(mercury ? kMercurySpin : kVenusSpin, days);
+        const PlanetState planet = ephemeris::Planet(f.body, now);
+        const Vec3 toEarth = planet.toEarth;
+        const SunFrame body = planet.body;
 
         const double lon = std::atan2(dot(toEarth, body.e90), dot(toEarth, body.e0)) + f.cameraYaw;
         const double lat = std::clamp(std::asin(dot(toEarth, body.axis)) + f.cameraPitch, -1.55, 1.55);
@@ -185,8 +223,8 @@ inline Camera ComputeCamera(const FrameState& f) {
         c.sunE0 = toView(body.e0);
         c.sunAxis = toView(body.axis);
         c.sunE90 = toView(body.e90);
-        c.planetSun = toView(unit(fromEcliptic({-planet.x, -planet.y, -planet.z})));
-        c.sunRadius = 0.00465 / std::sqrt(dot(planet, planet));
+        c.planetSun = toView(planet.toSun);
+        c.sunRadius = 0.00465 / planet.sunDistanceAu;
         return c;
     }
     if (f.body == 0) {
@@ -196,13 +234,13 @@ inline Camera ComputeCamera(const FrameState& f) {
         c.up = {sy * sp, cp, -cy * sp};
         c.forward = {-sy * cp, sp, cy * cp};
         c.center = {0, 0, 8.6035};
-        c.skyRight = spinY(c.right, -spin); c.skyUp = spinY(c.up, -spin); c.skyForward = spinY(c.forward, -spin);
+        c.skyRight = fromEarthFixed(c.right); c.skyUp = fromEarthFixed(c.up); c.skyForward = fromEarthFixed(c.forward);
         c.moon = toView(moon);
-        placeSun(spin);
+        placeBodies(earthFixed);
         return c;
     }
 
-    const Vec3 ref = Moon(f.holdEarth ? now : f.anchorTime * kTimeScale);
+    const Vec3 ref = f.holdEarth ? sky.moon : ephemeris::Sky(f.anchorTime * kTimeScale).moon;
 
     const double lon = std::atan2(ref.x, -ref.z) + 0.19 + f.cameraYaw;
     const double lat = std::clamp(std::asin(ref.y / std::sqrt(dot(ref, ref))) + f.cameraPitch, -1.5, 1.5);
@@ -212,10 +250,10 @@ inline Camera ComputeCamera(const FrameState& f) {
     const Vec3 up{fwd.y * right.z - fwd.z * right.y, fwd.z * right.x - fwd.x * right.z,
                   fwd.x * right.y - fwd.y * right.x};
     c.skyRight = right; c.skyUp = up; c.skyForward = fwd;
-    c.right = spinY(right, spin); c.up = spinY(up, spin); c.forward = spinY(fwd, spin);
+    c.right = earthFixed(right); c.up = earthFixed(up); c.forward = earthFixed(fwd);
     c.moon = toView(moon);
 
     c.center = {-c.moon.x, -c.moon.y, 3.33 - c.moon.z};
-    placeSun(spin);
+    placeBodies(earthFixed);
     return c;
 }

@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "ephemeris.h"
 #include "loading_window.h"
 #include "renderer.h"
 
@@ -31,6 +32,7 @@ struct Options {
     double paperWhite = 203.0;
     double peakNits = 0.0;
     bool satelliteView = true;
+    std::string date = "2026-12-28T17:00:00"; // UTC
 };
 
 Options ParseArgs(int argc, wchar_t** argv) {
@@ -48,10 +50,15 @@ Options ParseArgs(int argc, wchar_t** argv) {
         };
         if (a == L"--high-res" || a == L"-HighRes") o.highRes = true;
         else if (a == L"--no-satellite-view") o.satelliteView = false;
+        else if (a == L"--date") {
+            if (i + 1 >= argc) throw std::runtime_error("--date requires a UTC time, e.g. 2027-08-02T10:07:00.");
+            o.date.clear();
+            for (const wchar_t ch : std::wstring(argv[++i])) o.date += ch < 128 ? static_cast<char>(ch) : '?';
+        }
         else if (a == L"--paper-white" || a == L"-PaperWhite") o.paperWhite = number("--paper-white");
         else if (a == L"--peak-nits" || a == L"-PeakNits") o.peakNits = number("--peak-nits");
         else throw std::runtime_error(
-            "unknown argument. usage: earth [--high-res] [--no-satellite-view] [--paper-white <nits>] [--peak-nits <nits>]");
+            "unknown argument. usage: earth [--high-res] [--no-satellite-view] [--date <utc>] [--paper-white <nits>] [--peak-nits <nits>]");
     }
     if (!(o.paperWhite > 0.0)) throw std::runtime_error("--paper-white must be greater than zero.");
     if (!(o.peakNits >= 0.0)) throw std::runtime_error("--peak-nits cannot be negative.");
@@ -164,18 +171,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     if (msg == WM_CAPTURECHANGED) g_dragging = false;
-    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT &&
-        g_body == 0 && g_logoAvailable && g_targetZoom > 5.0f) {
-        POINT cursor{};
-        GetCursorPos(&cursor);
-        ScreenToClient(hwnd, &cursor);
-        if (cursor.x >= 10 && cursor.x < 150 &&
-            cursor.y >= static_cast<int>(kHeight) - 46 &&
-            cursor.y < static_cast<int>(kHeight) - 10) {
-            SetCursor(LoadCursor(nullptr, IDC_HAND));
-            return TRUE;
-        }
-    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -260,6 +255,8 @@ void Run(const Options& options) {
     g_logoAvailable = !config.mapApiKey.empty() &&
                       std::filesystem::exists(config.rootDir / "assets" / "maptiler_logo.png");
     std::printf("using %s textures.\n", config.textureSet.c_str());
+    ephemeris::Load(config.rootDir / "assets" / "kernels", options.date);
+    std::printf("start date: %s UTC\n", options.date.c_str());
 
     const char* problem = config.mapApiKey.empty() ? "no API key in settings.ini"
                         : !g_logoAvailable ? "assets/maptiler_logo.png is missing" : nullptr;

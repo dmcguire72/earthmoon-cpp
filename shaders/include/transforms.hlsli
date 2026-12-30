@@ -30,45 +30,22 @@ float wrap2Pi(float a) {
     return frac(a / TWO_PI) * TWO_PI;
 }
 
-float3 eclipticToEquator(float3 v) {
-    float se, ce;
-    sincos(EARTH_OBLIQUITY, se, ce);
-    return float3(ce * v.x - se * v.y, se * v.x + ce * v.y, v.z);
-}
-
-float earthSpinAngle(float simTime) {
-    return wrap2Pi(EARTH_SPIN_0 - TWO_PI * (simTime / EARTH_SIDEREAL_DAY));
-}
-
 struct MoonState {
     float3 localPos;
-    float  spinAngle;
+    float3 e0, axis, e90;
 };
 
 MoonState evaluateMoon() {
     MoonState s;
     s.localPos = moonState.xyz;
-    s.spinAngle = moonState.w;
+    s.e0 = moonE0.xyz;
+    s.axis = moonAxis.xyz;
+    s.e90 = moonE90.xyz;
     return s;
 }
 
 float3 sunDir() {
-    float simTime = time * TIME_SCALE;
-
-    float M = wrap2Pi(SUN_ECL_LON_0 - EARTH_PERIHELION_L + TWO_PI * (simTime / EARTH_TROPICAL_YEAR));
-    float E = M + EARTH_ORBIT_ECC * sin(M);
-    [unroll] for (int k = 0; k < 2; ++k) {
-        E -= (E - EARTH_ORBIT_ECC * sin(E) - M) / (1.0 - EARTH_ORBIT_ECC * cos(E));
-    }
-    float nu = atan2(sqrt(1.0 - EARTH_ORBIT_ECC * EARTH_ORBIT_ECC) * sin(E),
-                     cos(E) - EARTH_ORBIT_ECC);
-
-    float sunEclLon = EARTH_PERIHELION_L + nu;
-    float3 s = float3(sin(sunEclLon), 0.0, -cos(sunEclLon));
-
-    s = eclipticToEquator(s);
-    s = rotProgradeY(s, earthSpinAngle(simTime));
-    s = normalize(fromEarthLocal(s));
+    float3 s = normalize(earthToSun.xyz);
 
     float lock = smoothstep(1.5, 4.0, cameraZoom);
     float3 day = normalize(float3(-0.4, 0.3, -0.87));

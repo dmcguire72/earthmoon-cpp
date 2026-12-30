@@ -24,6 +24,7 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 ## Features
 
 - Dynamic exposure (scrollwheel moves exposure by 1/3 stop)
+- Positions and orientations from NASA SPICE (CSPICE with DE440), including Earth orientation and lunar libration; `--date 2027-08-02T10:07:00` starts at any UTC time from March 1962 to 2099
 - Real stars: Hipparcos and Tycho-2 positions, V magnitudes and colors at true brightness relative to the Sun.
 - Native HDR/SDR Rendering
 - Peak-normalized ACES color toning pipeline
@@ -61,5 +62,6 @@ Zooming further into Earth requires a Maptiler API key ([Terms and Conditions](h
 | **Sun** (`sun`, `sun_prominence`) | NASA SDO browse archive (`HMIIF`, `0304`; May 3, 9, 16, & 23, 2024) | [03](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/03/), [09](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/09/), [16](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/16/), [23](https://sdo.gsfc.nasa.gov/assets/img/browse/2024/05/23/) |
 | **Mercury** (`mercury`) | [Solar System Scope](https://www.solarsystemscope.com/textures/), resized + converted to PNG ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) | [2k](https://www.solarsystemscope.com/textures/download/2k_mercury.jpg), [8k](https://www.solarsystemscope.com/textures/download/8k_mercury.jpg) |
 | **Mercury height** (`mercury_normal`) | USGS Astrogeology, [MESSENGER Global DEM 665m](https://astrogeology.usgs.gov/search/map/mercury_messenger_global_dem_665m) (NASA/JHUAPL/Carnegie) | [Mercury_Messenger_USGS_DEM_Global_665m_v2.tif](https://planetarymaps.usgs.gov/mosaic/Mercury_Messenger_USGS_DEM_Global_665m_v2.tif) |
+| **SPICE kernels** | NASA [NAIF](https://naif.jpl.nasa.gov/naif/data.html): DE440s, leap seconds, planetary constants, Earth and Moon orientation. Read with the [CSPICE Toolkit](https://naif.jpl.nasa.gov/naif/toolkit.html) | [generic_kernels](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/) |
 | **Milky Way** (`milkyway`) | [NASA SVS #4851](https://svs.gsfc.nasa.gov/4851/), Deep Star Maps 2020 (built with ESA/Gaia/DPAC Gaia DR2) | [milkyway_2020_8k_gal.exr](https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/milkyway_2020_8k_gal.exr) |
 | **Stars** (`stars.bin`) | ESA [Hipparcos (I/239)](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/239) & [Tycho-2 (I/259)](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/259) ([CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/)), converted to a custom binary format | [hip_main.dat](https://vizier.cfa.harvard.edu/ftp/cats/I/239/hip_main.dat), [tyc2.dat.00–19.gz & suppl_1.dat.gz](https://vizier.cfa.harvard.edu/ftp/cats/I/259/) |

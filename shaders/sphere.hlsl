@@ -33,10 +33,8 @@ V vs(uint id : SV_VertexID) {
         n = fromEarthLocal(n);
     } else {
         MoonState moon = evaluateMoon();
-        float lon = baseLon + moon.spinAngle;
-        n = float3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
-        world = moon.localPos + view(n * MOON_RADIUS);
-        n = view(n);
+        n = cos(lat) * (cos(baseLon) * moon.e0 + sin(baseLon) * moon.e90) + sin(lat) * moon.axis;
+        world = moon.localPos + n * MOON_RADIUS;
     }
 
     world += PLANET_CENTER;

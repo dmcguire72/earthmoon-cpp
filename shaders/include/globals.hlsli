@@ -22,6 +22,8 @@ cbuffer C : register(b0) {
     float4 moonState;
     float4 sunE0, sunAxis, sunE90; // body-fixed frame of the Sun, or of the planet on show
     float4 planetSun;               // direction to the Sun, w = its angular radius
+    float4 moonE0, moonAxis, moonE90; // body-fixed frame of the Moon
+    float4 earthToSun;             // to the Sun from the Earth
 };
 
 SamplerState smooth : register(s0);

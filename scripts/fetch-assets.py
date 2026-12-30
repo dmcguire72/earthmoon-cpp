@@ -21,6 +21,7 @@ except ImportError:
         'numpy pillow OpenEXR tifffile imagecodecs'
     )
 
+import kernels
 import stars
 
 Image.MAX_IMAGE_PIXELS = None
@@ -392,6 +393,8 @@ def main() -> None:
     cache = args.out.resolve().parent / "asset-cache"
     cache.mkdir(parents=True, exist_ok=True)
     try:
+        if not args.web:
+            kernels.fetch(args.out / "kernels", download)
         fetch_sky(args.out, cache, web=args.web)
         for size in args.sizes:
             fetch(args.out, cache, size)

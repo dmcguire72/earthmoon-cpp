@@ -4,4 +4,5 @@ build-web
 /assets/2k
 /assets/8k
 /assets/sky
+/assets/kernels
 /scripts/__pycache__

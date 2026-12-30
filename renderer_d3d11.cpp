@@ -42,8 +42,10 @@ struct Constants {
     float moonState[4];
     float sunFrame[3][4];
     float planetSun[4];
+    float moonFrame[3][4];
+    float sunDirection[4];
 };
-static_assert(sizeof(Constants) == 256);
+static_assert(sizeof(Constants) == 320);
 
 void Check(HRESULT hr, const std::string& what) {
     if (FAILED(hr)) {
@@ -583,6 +585,13 @@ void D3D11Renderer::Render(const FrameState& frame) {
     constants.planetSun[1] = float(cam.planetSun.y);
     constants.planetSun[2] = float(cam.planetSun.z);
     constants.planetSun[3] = float(cam.sunRadius);
+    const Vec3 moonRows[4] = {cam.moonE0, cam.moonAxis, cam.moonE90, cam.toSun};
+    for (int i = 0; i < 4; ++i) {
+        float* row = i < 3 ? constants.moonFrame[i] : constants.sunDirection;
+        row[0] = float(moonRows[i].x);
+        row[1] = float(moonRows[i].y);
+        row[2] = float(moonRows[i].z);
+    }
     constants.deltaTime = dt;
     constants.resetAurora = firstFrame ? 1.0f : 0.0f;
     context->UpdateSubresource(cb.Get(), 0, nullptr, &constants, 0, 0);

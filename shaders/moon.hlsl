@@ -60,13 +60,11 @@ float4 moonPs(V i) : SV_Target {
     float3 sun = sunDir();
     float3 normal = normalize(i.normal);
     float3 rock = moonMap.Sample(smooth, i.uv).rgb;
-    //float orbit = MOON_ORBIT_OFFSET - (time * TIME_SCALE) * MOON_SPEED;
-
     MoonState moon = evaluateMoon();
-    float lon = (i.uv.x - 0.5) * 2.0 * PI + moon.spinAngle;
+    float lon = (i.uv.x - 0.5) * 2.0 * PI;
     float lat = (0.5 - i.uv.y) * PI;
-    float3 moonEast = view(float3(cos(lon), 0, sin(lon)));
-    float3 moonSouth = view(float3(sin(lat) * sin(lon), -cos(lat), -sin(lat) * cos(lon)));
+    float3 moonEast = -sin(lon) * moon.e0 + cos(lon) * moon.e90;
+    float3 moonSouth = sin(lat) * (cos(lon) * moon.e0 + sin(lon) * moon.e90) - cos(lat) * moon.axis;
     float2 relief = (moonNormalMap.Sample(smooth, i.uv).rg - 128.0 / 255.0) * 2.0;
     float3 rough = normalize(normal + relief.x * moonEast + relief.y * moonSouth);
 
