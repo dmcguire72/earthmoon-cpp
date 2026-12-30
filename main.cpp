@@ -25,7 +25,7 @@
 
 namespace {
 
-constexpr UINT kWidth = 1280, kHeight = 720;
+constexpr UINT kWidth = 1920, kHeight = 1080;
 
 struct Options {
     bool highRes = false;

@@ -57,7 +57,7 @@ EM_JS(void, LoadImages, (const char* prefixPtr), {
 
 namespace {
 
-constexpr uint32_t kWidth = 1280, kHeight = 720;
+constexpr uint32_t kWidth = 1920, kHeight = 1080;
 constexpr float kMinEv = -3.0f, kMaxEv = 10.0f, kEvPerNotch = 1.0f / 3.0f;
 
 RendererConfig config;

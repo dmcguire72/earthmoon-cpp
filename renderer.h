@@ -8,7 +8,7 @@
 #include <string>
 
 struct RendererConfig {
-    std::uint32_t width = 1280, height = 720;
+    std::uint32_t width = 1920, height = 1080;
     std::filesystem::path rootDir;
     std::string textureSet = "2k";
     double paperWhite = 203.0;
