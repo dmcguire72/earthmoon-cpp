@@ -48,6 +48,11 @@ MARS = "https://www.solarsystemscope.com/textures/download/{}_mars.jpg"
 # MGS MOLA gridded topography above the areoid, 16 and 32 pixels per degree
 MARS_HEIGHT = "https://pds-geosciences.wustl.edu/mgs/urn-nasa-pds-mgs_mola_topography_derived/{}/megt90n000{}.img"
 MARS_ALBEDO = (0.26, 0.12, 0.055)
+# Hubble OPAL global map of Jupiter, December 2025 (CC BY 4.0)
+JUPITER_FILTERS = (("f631n", 0.00383), ("f502n", 0.00386), ("f467m", 0.00376))
+JUPITER_MAP_MAX = 1.5
+JUPITER = ("https://archive.stsci.edu/missions/hlsp/opal/cycle32/jupiter/"
+           "hlsp_opal_hst_wfc3-uvis_jupiter-2025a_{}_v1_globalmap.fits")
 
 SDO = "https://sdo.gsfc.nasa.gov/assets/img/browse/"
 SUN_DATES = [datetime.date(2024, 5, day) for day in (3, 9, 16, 23)]
@@ -397,6 +402,90 @@ def fetch_mars(root: Path, cache: Path, size: str) -> None:
         print(f"writing {normal.name} ...", flush=True)
         save(Image.fromarray(rgb), normal)
 
+def read_fits_image(source: Path) -> np.ndarray:
+    with open(source, "rb") as stream:
+        while True:
+            header = {}
+            while "END" not in header:
+                block = stream.read(2880)
+                if len(block) < 2880:
+                    raise RuntimeError(f"no 2-D image in {source.name}; delete it and rebuild")
+                for i in range(0, 2880, 80):
+                    card = block[i:i + 80].decode("ascii", "replace")
+                    header[card[:8].strip()] = card[10:].split("/")[0].strip()
+                    if card[:8].strip() == "END":
+                        break
+            bits, axes = int(header["BITPIX"]), int(header.get("NAXIS", 0))
+            shape = [int(header[f"NAXIS{n}"]) for n in range(axes, 0, -1)]
+            count = int(np.prod(shape)) if axes else 0
+            size = count * abs(bits) // 8
+            if axes >= 2 and all(n == 1 for n in shape[:-2]):
+                kind = {8: ">u1", 16: ">i2", 32: ">i4", -32: ">f4", -64: ">f8"}[bits]
+                data = stream.read(size)
+                if len(data) != size:
+                    raise RuntimeError(f"{source.name} is truncated; delete it and rebuild")
+                image = np.frombuffer(data, kind).reshape(shape[-2:]).astype(np.float32)
+                image = image * float(header.get("BSCALE", 1)) + float(header.get("BZERO", 0))
+                return image[::-1] if float(header.get("CDELT2", -1)) > 0 else image
+            stream.seek((size + 2879) // 2880 * 2880, 1)
+
+def fill_gaps(image: np.ndarray) -> np.ndarray:
+    rows, cols = image.shape
+    if rows < cols // 2:
+        pad = (cols // 2 - rows) // 2
+        image = np.pad(image, ((pad, cols // 2 - rows - pad), (0, 0)))
+    out = np.where(np.isfinite(image) & (image > 0), image, np.nan)
+    margin = round(out.shape[0] * (90.0 - 79.9) / 180.0)
+    out[:margin] = np.nan
+    out[-margin:] = np.nan
+    seen = np.isfinite(out).mean(axis=1)
+    x = np.arange(cols)
+    for row in np.nonzero(seen > 0.5)[0]:
+        good = np.isfinite(out[row])
+        out[row] = np.interp(x, x[good], out[row, good], period=cols)
+    valid = np.nonzero(seen > 0.5)[0]
+    if valid.size < out.shape[0] // 2:
+        raise RuntimeError("the Jupiter map is mostly empty")
+    for edge, step in ((valid[0], -1), (valid[-1], 1)):
+        row, distance = edge + step, 1
+        mean = out[edge].mean()
+        while 0 <= row < out.shape[0]:
+            blend = min(distance / (cols / 72), 1.0)
+            out[row] = out[edge] * (1 - blend) + mean * blend
+            row, distance = row + step, distance + 1
+    return out.astype(np.float32)
+
+def red_spot_column(red: np.ndarray, blue: np.ndarray) -> int:
+    rows, cols = red.shape
+    top, bottom = int((90 + 16) / 180 * rows), int((90 + 29) / 180 * rows)
+    ratio = red[top:bottom] / np.maximum(blue[top:bottom], 0.02)
+    high, wide = round(rows * 8 / 180), round(cols * 12 / 360)
+    down = np.stack([ratio[i:i + high].mean(axis=0) for i in range(ratio.shape[0] - high)])
+    total = np.cumsum(np.pad(down, ((0, 0), (wide // 2, wide - wide // 2)), mode="wrap"), axis=1)
+    score = total[:, wide:] - total[:, :-wide]
+    return int(np.unravel_index(np.argmax(score), score.shape)[1])
+
+def fetch_jupiter(root: Path, cache: Path, size: str) -> None:
+    folder = root / size
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{size}_jupiter.png"
+    if path.exists():
+        return
+    red, green, blue = (fill_gaps(read_fits_image(download(JUPITER.format(name), cache)) * factor)
+                        for name, factor in JUPITER_FILTERS)
+    linear = np.stack([red, green, blue], axis=-1)
+    spot = red_spot_column(red, blue)
+    print(f"Great Red Spot found at {360 - (spot + 0.5) * 360 / red.shape[1]:.1f} deg W (System III)", flush=True)
+    linear = np.roll(linear, linear.shape[1] // 2 - spot, axis=1)
+    if size == "2k":
+        linear = np.stack([np.asarray(Image.fromarray(linear[..., c]).resize((2048, 1024), Image.LANCZOS))
+                           for c in range(3)], axis=-1)
+    linear = np.clip(linear / JUPITER_MAP_MAX, 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
+    out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
+    print(f"writing {path.name} ...", flush=True)
+    save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
+
 def milky_way_linear(cache: Path) -> np.ndarray:
     source = download(MILKY_WAY, cache)
     with OpenEXR.File(str(source)) as exr:
@@ -450,6 +539,7 @@ def main() -> None:
                 fetch_sun(args.out, cache, size)
                 fetch_mercury(args.out, cache, size)
                 fetch_mars(args.out, cache, size)
+                fetch_jupiter(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
 

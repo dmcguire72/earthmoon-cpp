@@ -21,7 +21,7 @@ struct PlanetState {
     Vec3 toEarth, toSun;
     double sunDistanceAu;
     SunFrame body;
-    double season = 0.0;
+    double season = 0.0; // Mars: season Ls. Jupiter: east longitude of the red spot.
 };
 
 namespace ephemeris {

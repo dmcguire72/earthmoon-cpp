@@ -74,6 +74,13 @@ double MarsSeason(double et) {
     return ls < 0.0 ? ls + twopi_c() : ls;
 }
 
+double RedSpotLongitude(double et) {
+    const double days = et / spd_c();
+    const double system2 = 100.2 + 2.5 / 30.44 * (days - 9855.5);
+    const double system3 = system2 + (284.95 - 43.3) + (870.536 - 870.270) * days;
+    return std::remainder(-system3 * rpd_c(), twopi_c());
+}
+
 }  // namespace
 
 namespace ephemeris {
@@ -140,8 +147,10 @@ SkyState Sky(double now) {
 
 PlanetState Planet(int body, double now) {
     const double et = Time(now);
-    const char* name = body == 3 ? "MERCURY" : body == 4 ? "VENUS" : "MARS BARYCENTER";
-    const char* frame = body == 3 ? "IAU_MERCURY" : body == 4 ? "IAU_VENUS" : "IAU_MARS";
+    const char* name = body == 3 ? "MERCURY" : body == 4 ? "VENUS"
+                     : body == 5 ? "MARS BARYCENTER" : "JUPITER BARYCENTER";
+    const char* frame = body == 3 ? "IAU_MERCURY" : body == 4 ? "IAU_VENUS"
+                      : body == 5 ? "IAU_MARS" : "IAU_JUPITER";
     double km[3], sun[3], sunLt = 0.0;
     const double lightTime = Seen(name, et, km);
 
@@ -155,6 +164,7 @@ PlanetState Planet(int body, double now) {
     p.sunDistanceAu = vnorm_c(sun) / kAuKm;
     p.body = BodyAxes(frame, et - lightTime);
     if (body == 5) p.season = MarsSeason(et - lightTime);
+    if (body == 6) p.season = RedSpotLongitude(et - lightTime);
     return p;
 }
 

@@ -59,5 +59,6 @@ static const float LUT_RC_MIN = (EARTH_POLAR_RADIUS * EARTH_POLAR_RADIUS) / EART
 static const float LUT_RC_MAX = (EARTH_EQ_RADIUS * EARTH_EQ_RADIUS) / EARTH_POLAR_RADIUS;
 
 static const float PLANET_DIST = 9.43;
+static const float JUPITER_POLAR = 66854.0 / 71492.0; // polar / equatorial radius
 
 #endif
