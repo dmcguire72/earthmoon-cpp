@@ -12,6 +12,7 @@ struct Camera { Vec3 right, up, forward, center, skyRight, skyUp, skyForward;
     double sunRadius = 0.0;
     Vec3 moonE0{}, moonAxis{}, moonE90{};
     Vec3 toSun{};
+    double season = 0.0;
 };
 
 namespace camera {
@@ -200,7 +201,7 @@ inline Camera ComputeCamera(const FrameState& f) {
         placeBodies([](Vec3 v) { return v; });
         return c;
     }
-    if (f.body == 3 || f.body == 4) {
+    if (f.body >= 3) {
         const PlanetState planet = ephemeris::Planet(f.body, now);
         const Vec3 toEarth = planet.toEarth;
         const SunFrame body = planet.body;
@@ -226,6 +227,7 @@ inline Camera ComputeCamera(const FrameState& f) {
         c.sunE90 = toView(body.e90);
         c.planetSun = toView(planet.toSun);
         c.sunRadius = 0.00465 / planet.sunDistanceAu;
+        c.season = planet.season;
         return c;
     }
     if (f.body == 0) {

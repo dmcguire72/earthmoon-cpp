@@ -21,6 +21,7 @@ struct PlanetState {
     Vec3 toEarth, toSun;
     double sunDistanceAu;
     SunFrame body;
+    double season = 0.0;
 };
 
 namespace ephemeris {

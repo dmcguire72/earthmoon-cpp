@@ -4,12 +4,14 @@ import datetime
 import json
 import re
 import shutil
+import ssl
 import sys
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote
 
 try:
+    import certifi
     import imagecodecs
     import numpy as np
     import OpenEXR
@@ -18,13 +20,14 @@ try:
 except ImportError:
     sys.exit(
         f'error: run "{sys.executable}" -m pip install '
-        'numpy pillow OpenEXR tifffile imagecodecs'
+        'numpy pillow OpenEXR tifffile imagecodecs certifi'
     )
 
 import kernels
 import stars
 
 Image.MAX_IMAGE_PIXELS = None
+SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 EO = "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/"
 SVS = "https://svs.gsfc.nasa.gov/vis/a000000/"
@@ -40,6 +43,11 @@ MILKY_WAY = SVS + "a004800/a004851/milkyway_2020_8k_gal.exr"
 MERCURY = "https://www.solarsystemscope.com/textures/download/{}_mercury.jpg"
 # MESSENGER stereo elevation model, 64 pixels per degree (USGS Astrogeology)
 MERCURY_HEIGHT = "https://planetarymaps.usgs.gov/mosaic/Mercury_Messenger_USGS_DEM_Global_665m_v2.tif"
+# Solar System Scope, CC BY 4.0
+MARS = "https://www.solarsystemscope.com/textures/download/{}_mars.jpg"
+# MGS MOLA gridded topography above the areoid, 16 and 32 pixels per degree
+MARS_HEIGHT = "https://pds-geosciences.wustl.edu/mgs/urn-nasa-pds-mgs_mola_topography_derived/{}/megt90n000{}.img"
+MARS_ALBEDO = (0.26, 0.12, 0.055)
 
 SDO = "https://sdo.gsfc.nasa.gov/assets/img/browse/"
 SUN_DATES = [datetime.date(2024, 5, day) for day in (3, 9, 16, 23)]
@@ -79,7 +87,7 @@ def download(url: str, cache: Path) -> Path:
     partial = path.with_name(path.name + ".download")
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
-        with urllib.request.urlopen(request, timeout=120) as response, open(partial, "wb") as out:
+        with urllib.request.urlopen(request, timeout=120, context=SSL_CONTEXT) as response, open(partial, "wb") as out:
             shutil.copyfileobj(response, out)
             expected = response.headers.get("Content-Length")
         if expected and partial.stat().st_size != int(expected):
@@ -113,7 +121,7 @@ def download_sdo(date: datetime.date, pixels: int, product: str, cache: Path) ->
     url = f"{SDO}{date:%Y/%m/%d}/"
     request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with urllib.request.urlopen(request, timeout=120, context=SSL_CONTEXT) as response:
             index = response.read().decode("utf-8", "replace")
     except OSError as error:
         raise OSError(f"{error}\n  while listing {url}") from error
@@ -349,6 +357,46 @@ def fetch_mercury(root: Path, cache: Path, size: str) -> None:
         print(f"writing {normal.name} ...", flush=True)
         save(image, normal)
 
+def mars_color(source: Path, size: tuple) -> Image.Image:
+    srgb = np.asarray(resized(source, size, "RGB"), np.float32) / 255.0
+    linear = np.where(srgb <= 0.04045, srgb / 12.92, np.power((srgb + 0.055) / 1.055, 2.4))
+    rows = linear.shape[0]
+    area = np.cos((0.5 - (np.arange(rows) + 0.5) / rows) * np.pi)
+    mean = (linear.mean(axis=1) * area[:, None]).sum(axis=0) / area.sum()
+    linear = np.clip(linear * (np.array(MARS_ALBEDO) / mean).astype(np.float32), 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
+    out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
+    return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8))
+
+def mars_height(source: Path, size: tuple, shape: tuple) -> np.ndarray:
+    rows, cols = shape
+    if source.stat().st_size != rows * cols * 2:
+        raise RuntimeError(f"{source.name} is {source.stat().st_size} bytes, expected {rows * cols * 2}")
+    raw = np.fromfile(source, dtype=">i2").reshape(rows, cols).astype(np.float32)
+    raw = np.roll(raw, cols // 2, axis=1)
+    return np.array(Image.fromarray(raw, mode="F").resize(size, Image.BILINEAR), np.float32)
+
+def fetch_mars(root: Path, cache: Path, size: str) -> None:
+    folder = root / size
+    folder.mkdir(parents=True, exist_ok=True)
+    big = size == "8k"
+    dims = (8192, 4096) if big else (2048, 1024)
+
+    color = folder / f"{size}_mars.png"
+    if not color.exists():
+        image = mars_color(download(MARS.format(size), cache), dims)
+        print(f"writing {color.name} ...", flush=True)
+        save(image, color)
+
+    normal = folder / f"{size}_mars_normal.png"
+    if not normal.exists():
+        url = MARS_HEIGHT.format(*(("meg032", "fb") if big else ("meg016", "eb")))
+        height = mars_height(download(url, cache), dims, (5760, 11520) if big else (2880, 5760))
+        rgb = np.array(normal_map(height, 3389500.0, 3.0 if big else 4.0))
+        rgb[..., 2] = np.clip((height + 9000.0) / 31000.0 * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        print(f"writing {normal.name} ...", flush=True)
+        save(Image.fromarray(rgb), normal)
+
 def milky_way_linear(cache: Path) -> np.ndarray:
     source = download(MILKY_WAY, cache)
     with OpenEXR.File(str(source)) as exr:
@@ -401,6 +449,7 @@ def main() -> None:
             if not args.web:
                 fetch_sun(args.out, cache, size)
                 fetch_mercury(args.out, cache, size)
+                fetch_mars(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
 

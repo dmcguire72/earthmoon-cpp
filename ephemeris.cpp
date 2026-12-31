@@ -61,6 +61,19 @@ double Seen(const char* target, double et, double km[3]) {
     return lightTime;
 }
 
+double MarsSeason(double et) {
+    double state[6], lightTime = 0.0, pole[3][3], normal[3], equinox[3], solstice[3];
+    spkezr_c("SUN", et, "J2000", "NONE", "MARS BARYCENTER", state, &lightTime);
+    pxform_c("IAU_MARS", "J2000", et, pole);
+    Check();
+    const double axis[3] = {pole[0][2], pole[1][2], pole[2][2]};
+    vcrss_c(state, state + 3, normal);
+    ucrss_c(axis, normal, equinox);
+    ucrss_c(normal, equinox, solstice);
+    const double ls = std::atan2(vdot_c(state, solstice), vdot_c(state, equinox));
+    return ls < 0.0 ? ls + twopi_c() : ls;
+}
+
 }  // namespace
 
 namespace ephemeris {
@@ -127,7 +140,8 @@ SkyState Sky(double now) {
 
 PlanetState Planet(int body, double now) {
     const double et = Time(now);
-    const char* name = body == 3 ? "MERCURY" : "VENUS";
+    const char* name = body == 3 ? "MERCURY" : body == 4 ? "VENUS" : "MARS BARYCENTER";
+    const char* frame = body == 3 ? "IAU_MERCURY" : body == 4 ? "IAU_VENUS" : "IAU_MARS";
     double km[3], sun[3], sunLt = 0.0;
     const double lightTime = Seen(name, et, km);
 
@@ -139,7 +153,8 @@ PlanetState Planet(int body, double now) {
     p.toEarth = {-fromEarth.x, -fromEarth.y, -fromEarth.z};
     p.toSun = Unit(World(sun));
     p.sunDistanceAu = vnorm_c(sun) / kAuKm;
-    p.body = BodyAxes(body == 3 ? "IAU_MERCURY" : "IAU_VENUS", et - lightTime);
+    p.body = BodyAxes(frame, et - lightTime);
+    if (body == 5) p.season = MarsSeason(et - lightTime);
     return p;
 }
 
