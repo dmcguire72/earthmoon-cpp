@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <stdexcept>
 
 namespace {
@@ -74,7 +75,12 @@ void Load(const std::filesystem::path& kernelDirectory, const std::string& start
 
     const auto previous = std::filesystem::current_path();
     std::filesystem::current_path(kernelDirectory);
-    for (const char* name : kKernels) furnsh_c(name);
+    for (const char* name : kKernels) {
+        const std::string path = (kernelDirectory / name).lexically_normal().u8string();
+        std::printf("loading %s\n", path.c_str());
+        std::fflush(stdout);
+        furnsh_c(name);
+    }
     std::filesystem::current_path(previous);
     Check();
 
