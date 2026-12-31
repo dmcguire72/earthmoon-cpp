@@ -6,3 +6,4 @@ build-web
 /assets/sky
 /assets/kernels
 /scripts/__pycache__
+*.mp4
