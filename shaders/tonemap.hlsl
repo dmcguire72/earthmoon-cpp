@@ -3,6 +3,7 @@
 #include "include/noise.hlsli"
 #include "include/fullscreen.hlsli"
 #include "include/post.hlsli"
+#include "include/saturn_rings.hlsli"
 
 Texture2D sunSurfaceMap : register(t13);
 Texture2D sunProminenceMap : register(t14);
@@ -110,10 +111,19 @@ float3 sunTransmission(float3 ray, float pixelAngle) {
         float ahead = dot(centre, ray);
         if (ahead <= 0.0) return float3(1.0, 1.0, 1.0);
         float3 offset = ray * ahead - centre;
+        bool saturn = cameraPadding > 6.5;
         if (cameraPadding > 5.5)
-            offset += sunAxis.xyz * dot(offset, sunAxis.xyz) * (1.0 / JUPITER_POLAR - 1.0);
+            offset += sunAxis.xyz * dot(offset, sunAxis.xyz) *
+                      (1.0 / (saturn ? SATURN_POLAR : JUPITER_POLAR) - 1.0);
         float miss = length(offset);
-        return saturate(0.5 + (miss - 1.0) / max(ahead * pixelAngle, 1e-7)).xxx;
+        float clear = saturate(0.5 + (miss - 1.0) / max(ahead * pixelAngle, 1e-7));
+        if (saturn) {
+            float rise = dot(ray, sunAxis.xyz);
+            float t = dot(centre, sunAxis.xyz) / (abs(rise) < 1e-6 ? 1e-6 : rise);
+            if (t > 0.0)
+                clear *= ringTransmission(length(ray * t - centre), t * pixelAngle / max(abs(rise), 0.05), abs(rise));
+        }
+        return clear.xxx;
     }
 
     float3 moonCentre = PLANET_CENTER + moonState.xyz;

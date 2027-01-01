@@ -186,10 +186,10 @@ private:
     Target auroraTargets[2];
     UINT auroraWriteIndex = 0;
     ComPtr<ID3D11ShaderResourceView> sunLutSrv, mercuryTexture, mercuryNormalTexture, marsTexture, marsNormalTexture,
-        jupiterTexture;
+        jupiterTexture, ringTexture, saturnTexture;
     ComPtr<ID3D11SamplerState> sampler, lutSampler;
     ComPtr<ID3D11VertexShader> vs, moonVs, skyVs, toneMapVs;
-    ComPtr<ID3D11PixelShader> earthPs, moonPs, mercuryPs, venusPs, marsPs, jupiterPs, atmosPs, skyPs, auroraFootprintPs;
+    ComPtr<ID3D11PixelShader> earthPs, moonPs, mercuryPs, venusPs, marsPs, jupiterPs, saturnPs, atmosPs, skyPs, auroraFootprintPs;
     ComPtr<ID3D11PixelShader> extractPs, downsamplePs, upsamplePs, toneMapPs;
     ComPtr<ID3D11BlendState> blend, addBlend;
     ComPtr<ID3D11DepthStencilState> atmosDepth;
@@ -282,6 +282,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
         {"mercury.hlsl", {{"mercuryPs", "ps_4_0"}}},
         {"mars.hlsl", {{"marsPs", "ps_4_0"}}},
         {"jupiter.hlsl", {{"jupiterPs", "ps_4_0"}}},
+        {"saturn.hlsl", {{"saturnPs", "ps_4_0"}}},
         {"sky.hlsl", {{"skyPs", "ps_4_0"}}},
         {"stars.hlsl", {{"starVs", "vs_4_0"}, {"starPs", "ps_4_0"}}},
         {"sphere.hlsl", {{"vs", "vs_4_0"}, {"moonVs", "vs_4_0"}}},
@@ -327,6 +328,7 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     venusPs = makePs("venusPs");
     marsPs = makePs("marsPs");
     jupiterPs = makePs("jupiterPs");
+    saturnPs = makePs("saturnPs");
     atmosPs = makePs("atmosPs");
     skyPs = makePs("skyPs");
     extractPs = makePs("bloomExtractPs");
@@ -424,6 +426,10 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
             config.rootDir / "assets" / prefix / (prefix + "_mars_normal.png"), false);
         jupiterTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
             config.rootDir / "assets" / prefix / (prefix + "_jupiter.png"), true);
+        saturnTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
+            config.rootDir / "assets" / prefix / (prefix + "_saturn.png"), true);
+        ringTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
+            config.rootDir / "assets" / prefix / (prefix + "_saturn_rings.png"), false);
         skyTexture = LoadTexture(wic.Get(), device.Get(), context.Get(),
                                  config.rootDir / "assets" / "sky" / "milkyway.png", true);
     }
@@ -553,6 +559,9 @@ D3D11Renderer::D3D11Renderer(HWND window, const RendererConfig& config) : hwnd(w
     context->PSSetShaderResources(17, 1, marsTexture.GetAddressOf());
     context->PSSetShaderResources(18, 1, marsNormalTexture.GetAddressOf());
     context->PSSetShaderResources(19, 1, jupiterTexture.GetAddressOf());
+    context->PSSetShaderResources(20, 1, ringTexture.GetAddressOf());
+    context->VSSetShaderResources(20, 1, ringTexture.GetAddressOf());
+    context->PSSetShaderResources(21, 1, saturnTexture.GetAddressOf());
     loading("Preparing the first frame...");
     {
         constexpr UINT kSunLutWidth = 512, kSunLutHeight = 128, kSunLutDepth = 8;
@@ -679,7 +688,7 @@ void D3D11Renderer::Render(const FrameState& frame) {
         SetTarget(sceneSamplesRtv, nullptr);
         context->OMSetBlendState(blend.Get(), nullptr, 0xffffffff);
         Fullscreen(frame.body == 3 ? mercuryPs : frame.body == 4 ? venusPs
-                   : frame.body == 5 ? marsPs : jupiterPs);
+                   : frame.body == 5 ? marsPs : frame.body == 6 ? jupiterPs : saturnPs);
         context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
     } else if (frame.body != 2) {
         context->VSSetShader(vs.Get(), nullptr, 0);

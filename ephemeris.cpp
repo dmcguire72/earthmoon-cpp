@@ -148,9 +148,11 @@ SkyState Sky(double now) {
 PlanetState Planet(int body, double now) {
     const double et = Time(now);
     const char* name = body == 3 ? "MERCURY" : body == 4 ? "VENUS"
-                     : body == 5 ? "MARS BARYCENTER" : "JUPITER BARYCENTER";
+                     : body == 5 ? "MARS BARYCENTER"
+                     : body == 6 ? "JUPITER BARYCENTER" : "SATURN BARYCENTER";
     const char* frame = body == 3 ? "IAU_MERCURY" : body == 4 ? "IAU_VENUS"
-                      : body == 5 ? "IAU_MARS" : "IAU_JUPITER";
+                      : body == 5 ? "IAU_MARS"
+                      : body == 6 ? "IAU_JUPITER" : "IAU_SATURN";
     double km[3], sun[3], sunLt = 0.0;
     const double lightTime = Seen(name, et, km);
 

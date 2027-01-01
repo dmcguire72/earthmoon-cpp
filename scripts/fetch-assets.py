@@ -54,6 +54,24 @@ JUPITER_MAP_MAX = 1.5
 JUPITER = ("https://archive.stsci.edu/missions/hlsp/opal/cycle32/jupiter/"
            "hlsp_opal_hst_wfc3-uvis_jupiter-2025a_{}_v1_globalmap.fits")
 
+# Hubble OPAL global map of Saturn, August 2025 (CC BY 4.0)
+SATURN_FILTERS = ("F631N", "F502N", "F467M")
+SATURN_MAP_MAX = 1.2
+SATURN_BASE = "https://archive.stsci.edu/missions/hlsp/opal/cycle32/saturn/"
+SATURN = SATURN_BASE + "hlsp_opal_hst_wfc3-uvis_saturn-2025a_{}_v1_globalmap.fits"
+SATURN_README = SATURN_BASE + "hlsp_opal_hst_wfc3-uvis_saturn-2025_all_v1_readme.txt"
+# Cassini UVIS stellar occultation of beta Centauri, 2008 (NASA PDS)
+RING_PROFILE = ("https://pds-rings.seti.org/holdings/volumes/COUVIS_8xxx/COUVIS_8001/data/"
+                "UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB")
+RING_INNER_KM, RING_OUTER_KM = 74500.0, 141000.0
+RING_TAU_MAX = 6.0
+RING_TEXELS = 8192
+RING_ALBEDO = (
+    (74500, (0.24, 0.21, 0.18)), (90000, (0.28, 0.25, 0.20)), (92500, (0.55, 0.45, 0.32)),
+    (99000, (0.72, 0.62, 0.45)), (104000, (0.75, 0.66, 0.50)), (117400, (0.70, 0.61, 0.46)),
+    (117800, (0.33, 0.30, 0.25)), (121800, (0.35, 0.32, 0.27)), (122400, (0.62, 0.55, 0.43)),
+    (136800, (0.60, 0.54, 0.44)), (139500, (0.50, 0.46, 0.40)), (141000, (0.50, 0.46, 0.40)))
+
 SDO = "https://sdo.gsfc.nasa.gov/assets/img/browse/"
 SUN_DATES = [datetime.date(2024, 5, day) for day in (3, 9, 16, 23)]
 PROMINENCE_HEIGHT = 0.25
@@ -486,6 +504,87 @@ def fetch_jupiter(root: Path, cache: Path, size: str) -> None:
     print(f"writing {path.name} ...", flush=True)
     save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
 
+def saturn_readme(source: Path) -> tuple:
+    rows = {}
+    for line in source.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].upper() in SATURN_FILTERS:
+            try:
+                rows.setdefault(parts[0].upper(), (float(parts[1]), float(parts[2])))
+            except ValueError:
+                pass
+    if len(rows) != len(SATURN_FILTERS):
+        raise RuntimeError(f"no Minnaert k and I/F scale for {SATURN_FILTERS} in {source.name}")
+    return tuple(rows[name][0] for name in SATURN_FILTERS), tuple(rows[name][1] for name in SATURN_FILTERS)
+
+def fill_zonal(image: np.ndarray) -> np.ndarray:
+    rows, cols = image.shape
+    kept = np.isfinite(image) & (image > 0)
+    hole = ~kept
+    reach_y, reach_x = round(rows * 2 / 180), round(cols * 2 / 360)
+    for shift in range(1, reach_y + 1):
+        hole[shift:] |= ~kept[:-shift]
+        hole[:-shift] |= ~kept[shift:]
+    grown = hole.copy()
+    for shift in range(1, reach_x + 1):
+        grown |= np.roll(hole, shift, axis=1) | np.roll(hole, -shift, axis=1)
+    kept = ~grown
+    count = kept.sum(axis=1)
+    good = count >= cols // 2
+    if good.sum() < rows // 3:
+        raise RuntimeError("the Saturn map is mostly empty")
+    mean = np.where(kept, image, 0).sum(axis=1) / np.maximum(count, 1)
+    row = np.arange(rows)
+    profile = np.interp(row, row[good], mean[good])
+    out = np.where(kept & good[:, None], image, profile[:, None])
+    return out.astype(np.float32)
+
+def saturn_rings(source: Path, limb_k: tuple) -> Image.Image:
+    table = np.loadtxt(source, delimiter=",", usecols=(0, 4, 5))
+    radius, tau, ceiling = table[table[:, 1] > -0.5].T
+    tau = np.clip(tau, 0.0, None)
+    tau = np.where(ceiling > 0, np.minimum(tau, ceiling), tau)
+    tau = np.minimum(tau, RING_TAU_MAX)
+    km = np.arange(RING_INNER_KM, RING_OUTER_KM + 1.0)
+    fine = np.interp(km, radius, tau, left=0.0, right=0.0)
+    fine[(km > 136800) & (np.abs(km - 140220) > 300)] = 0.0
+    index = np.minimum(((km - RING_INNER_KM) / (RING_OUTER_KM - RING_INNER_KM) * RING_TEXELS).astype(int),
+                       RING_TEXELS - 1)
+    through = np.bincount(index, np.exp(-fine), RING_TEXELS) / np.bincount(index, minlength=RING_TEXELS)
+    texel_tau = np.minimum(-np.log(np.maximum(through, np.exp(-RING_TAU_MAX))), RING_TAU_MAX)
+    centre = RING_INNER_KM + (np.arange(RING_TEXELS) + 0.5) / RING_TEXELS * (RING_OUTER_KM - RING_INNER_KM)
+    stops = [r for r, _ in RING_ALBEDO]
+    albedo = [np.interp(centre, stops, [c[i] for _, c in RING_ALBEDO]) for i in range(3)]
+    out = np.zeros((16, RING_TEXELS, 4), np.uint8)
+    out[:8] = (np.stack(albedo + [np.sqrt(texel_tau / RING_TAU_MAX)], axis=-1) * 255.0 + 0.5).astype(np.uint8)
+    out[8:, :, :3] = (np.clip(limb_k, 0, 1) * 255.0 + 0.5).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
+
+def fetch_saturn(root: Path, cache: Path, size: str) -> None:
+    folder = root / size
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{size}_saturn.png"
+    rings = folder / f"{size}_saturn_rings.png"
+    if path.exists() and rings.exists():
+        return
+    limb_k, factors = saturn_readme(download(SATURN_README, cache))
+    if not rings.exists():
+        image = saturn_rings(download(RING_PROFILE, cache), limb_k)
+        print(f"writing {rings.name} ...", flush=True)
+        save(image, rings)
+    if path.exists():
+        return
+    linear = np.stack([fill_zonal(read_fits_image(download(SATURN.format(name.lower()), cache)) * factor)
+                       for name, factor in zip(SATURN_FILTERS, factors)], axis=-1)
+    if size == "2k":
+        linear = np.stack([np.asarray(Image.fromarray(linear[..., c]).resize((2048, 1024), Image.LANCZOS))
+                           for c in range(3)], axis=-1)
+    linear = np.clip(linear / SATURN_MAP_MAX, 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
+    out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
+    print(f"writing {path.name} ...", flush=True)
+    save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
+
 def milky_way_linear(cache: Path) -> np.ndarray:
     source = download(MILKY_WAY, cache)
     with OpenEXR.File(str(source)) as exr:
@@ -540,6 +639,7 @@ def main() -> None:
                 fetch_mercury(args.out, cache, size)
                 fetch_mars(args.out, cache, size)
                 fetch_jupiter(args.out, cache, size)
+                fetch_saturn(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
 

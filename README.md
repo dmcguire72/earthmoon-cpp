@@ -39,6 +39,12 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
 - Jupiter
   - Oblate shape, Hubble OPAL colors (December 2025)
   - Not modeled: zonal winds, cloud evolution, Galilean moons and their shadows, rings, aurora, lightning
+- Saturn
+  - Oblate shape, Hubble OPAL colors (August 2025)
+  - Rings from Cassini UVIS measured optical depth
+  - Ring shadows on globe, globe's shadow on the rings, ringshine and Saturnshine
+  - Approximated: ring particle albedo (by region), multiple scattering
+  - Not modeled: ring longitudinal structure, D/G/E rings, moons, storms
 - Mars
   - Oblate shape, MOLA relief, color scaled to the measured albedo
   - Ray-marched dust atmosphere (thinner over volcanoes, thicker in Hellas), thicker in the dusty perihelion season
@@ -65,7 +71,7 @@ earth --render day-hdr.mp4 --hdr --peak-nits 1000 --duration 15
 
 ## Controls
 
-`1` Sun, `2` Mercury, `3` Venus, `4` Earth, `5` Moon, `6` Mars, `7` Jupiter (also in the Body menu). drag to orbit, scroll to change exposure, shift+scroll to zoom.
+`1` Sun, `2` Mercury, `3` Venus, `4` Earth, `5` Moon, `6` Mars, `7` Jupiter, `8` Saturn (also in the Body menu). drag to orbit, scroll to change exposure, shift+scroll to zoom.
 
 ## Credits
 
@@ -85,6 +91,8 @@ Zooming further into Earth requires a Maptiler API key ([Terms and Conditions](h
 | **Mars** (`mars`) | [Solar System Scope](https://www.solarsystemscope.com/textures/), resized, recolored + converted to PNG ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) | [2k](https://www.solarsystemscope.com/textures/download/2k_mars.jpg), [8k](https://www.solarsystemscope.com/textures/download/8k_mars.jpg) |
 | **Mars height** (`mars_normal`) | NASA MGS [MOLA MEGDR](https://pds-geosciences.wustl.edu/missions/mgs/megdr.html) (PDS Geosciences Node) | [16 ppd](https://pds-geosciences.wustl.edu/mgs/urn-nasa-pds-mgs_mola_topography_derived/meg016/megt90n000eb.img), [32 ppd](https://pds-geosciences.wustl.edu/mgs/urn-nasa-pds-mgs_mola_topography_derived/meg032/megt90n000fb.img) |
 | **Jupiter** (`jupiter`) | Hubble [OPAL](https://archive.stsci.edu/hlsp/opal) Cycle 32 global maps (PI A. Simon; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); DOI: [10.17909/T9G593](https://doi.org/10.17909/T9G593)), combined into color and converted to PNG | [F631N, F502N, F467M](https://archive.stsci.edu/hlsp/opal/opal-jupiter-cycle-32) |
+| **Saturn** (`saturn`) | Hubble [OPAL](https://archive.stsci.edu/hlsp/opal) Cycle 32 global maps (PI A. Simon; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); DOI: [10.17909/T9G593](https://doi.org/10.17909/T9G593)), combined into color and converted to PNG | [F631N, F502N, F467M](https://archive.stsci.edu/hlsp/opal/opal-saturn-cycle-32) |
+| **Saturn's rings** (`saturn_rings`) | NASA PDS Ring-Moon Systems Node, Cassini UVIS occultation of β Centauri, 2008 (Colwell et al. 2010) | [UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB](https://pds-rings.seti.org/holdings/volumes/COUVIS_8xxx/COUVIS_8001/data/UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB) |
 | **SPICE kernels** | NASA [NAIF](https://naif.jpl.nasa.gov/naif/data.html): DE440s, leap seconds, planetary constants, Earth and Moon orientation. Read with the [CSPICE Toolkit](https://naif.jpl.nasa.gov/naif/toolkit.html) | [generic_kernels](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/) |
 | **Milky Way** (`milkyway`) | [NASA SVS #4851](https://svs.gsfc.nasa.gov/4851/), Deep Star Maps 2020 (built with ESA/Gaia/DPAC Gaia DR2) | [milkyway_2020_8k_gal.exr](https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/milkyway_2020_8k_gal.exr) |
 | **Stars** (`stars.bin`) | ESA [Hipparcos (I/239)](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/239) & [Tycho-2 (I/259)](https://cdsarc.cds.unistra.fr/viz-bin/cat/I/259) ([CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/)), converted to a custom binary format | [hip_main.dat](https://vizier.cfa.harvard.edu/ftp/cats/I/239/hip_main.dat), [tyc2.dat.00–19.gz & suppl_1.dat.gz](https://vizier.cfa.harvard.edu/ftp/cats/I/259/) |
