@@ -60,7 +60,7 @@ std::string CurrentUtcDate() {
 const char* const kUsage =
     "usage: earth [--high-res] [--no-satellite-view] [--date <utc>] [--paper-white <nits>] [--peak-nits <nits>]\n"
     "       earth --render <file.png|jxr|avif|mp4|mkv|mov> [--hdr] [--size <W>x<H>]\n"
-    "             [--body sun|mercury|venus|earth|moon|mars|jupiter|saturn|uranus] [--lat <deg> --lon <deg>] [--zoom <z>] [--ev <stops>]\n"
+    "             [--body sun|mercury|venus|earth|moon|mars|jupiter|saturn|uranus|neptune] [--lat <deg> --lon <deg>] [--zoom <z>] [--ev <stops>]\n"
     "             [--duration <s>] [--fps <n>] [--speed <simulated s per video s>] [--ffmpeg <path>]";
 
 Options ParseArgs(int argc, wchar_t** argv) {
@@ -106,11 +106,11 @@ Options ParseArgs(int argc, wchar_t** argv) {
             else if (a == L"--speed") out.speed = number(-1e9, 1e9);
             else if (a == L"--body") {
                 const std::wstring body = text();
-                const wchar_t* const bodies[] = {L"earth", L"moon", L"sun", L"mercury", L"venus", L"mars", L"jupiter", L"saturn", L"uranus"};
+                const wchar_t* const bodies[] = {L"earth", L"moon", L"sun", L"mercury", L"venus", L"mars", L"jupiter", L"saturn", L"uranus", L"neptune"};
                 out.body = -1;
                 for (int b = 0; b < static_cast<int>(std::size(bodies)); ++b)
                     if (body == bodies[b]) out.body = b;
-                if (out.body < 0) throw std::runtime_error("--body must be sun, mercury, venus, earth, moon, mars, jupiter, saturn or uranus.");
+                if (out.body < 0) throw std::runtime_error("--body must be sun, mercury, venus, earth, moon, mars, jupiter, saturn, uranus or neptune.");
             }
             else if (a == L"--size") {
                 const std::wstring size = text();
@@ -163,9 +163,9 @@ int g_body = 0;
 bool g_holdEarth = false, g_switched = false;
 constexpr UINT kMenuEarth = 1, kMenuMoon = 2, kMenuSun = 3, kMenuMercury = 4, kMenuVenus = 5, kMenuMars = 6,
                kMenuJupiter = 7,
-               kMenuSaturn = 8, kMenuUranus = 9, kMenuHold = 10;
+               kMenuSaturn = 8, kMenuUranus = 9, kMenuNeptune = 10, kMenuHold = 11;
 constexpr UINT kMenuOrder[] = {kMenuSun, kMenuMercury, kMenuVenus, kMenuEarth, kMenuMoon, kMenuMars, kMenuJupiter,
-                                kMenuSaturn, kMenuUranus};
+                                kMenuSaturn, kMenuUranus, kMenuNeptune};
 
 void Select(HWND hwnd, UINT id) {
     if (id == kMenuHold) {
@@ -176,7 +176,7 @@ void Select(HWND hwnd, UINT id) {
         if (body == 2 && g_body != 2) { g_planetEv = g_targetEv; g_targetEv = kSunEv; }
         if (body != 2 && g_body == 2) g_targetEv = g_planetEv;
         g_body = body;
-        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuUranus, id, MF_BYCOMMAND);
+        CheckMenuRadioItem(GetMenu(hwnd), kMenuEarth, kMenuNeptune, id, MF_BYCOMMAND);
     }
     g_targetYaw = g_targetPitch = 0.0f;
     g_targetZoom = 1.0f;
@@ -192,7 +192,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
         if (GET_KEYSTATE_WPARAM(wp) & MK_SHIFT) {
             const float maxZoom = g_body == 2 ? kMaxSunZoom : g_body == 0 ? g_maxZoom : 8.0f;
-            g_targetZoom = std::fmax(g_body >= 7 ? kMinSaturnZoom : kMinZoom, std::fmin(maxZoom,
+            g_targetZoom = std::fmax(g_body == 7 || g_body == 8 ? kMinSaturnZoom : kMinZoom, std::fmin(maxZoom,
                 g_targetZoom * std::pow(kZoomPerNotch, notches)));
         } else {
             g_targetEv = std::fmax(kMinEv, std::fmin(kMaxEv, g_targetEv + notches * kEvPerNotch));
@@ -203,8 +203,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         Select(hwnd, LOWORD(wp));
         return 0;
     }
-    if (msg == WM_KEYDOWN && wp >= '1' && wp <= '9') {
-        Select(hwnd, kMenuOrder[wp - '1']);
+    if (msg == WM_KEYDOWN && wp >= '0' && wp <= '9') {
+        Select(hwnd, kMenuOrder[wp == '0' ? 9 : wp - '1']);
         return 0;
     }
     if (msg == WM_MBUTTONDOWN) {
@@ -270,10 +270,11 @@ struct Window {
         AppendMenuW(bodies, MF_STRING, kMenuJupiter, L"&Jupiter\t7");
         AppendMenuW(bodies, MF_STRING, kMenuSaturn, L"Sa&turn\t8");
         AppendMenuW(bodies, MF_STRING, kMenuUranus, L"&Uranus\t9");
+        AppendMenuW(bodies, MF_STRING, kMenuNeptune, L"&Neptune\t0");
         AppendMenuW(bodies, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(bodies, MF_STRING, kMenuHold, L"&Keep Earth in frame (Moon view)");
         AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(bodies), L"&Body");
-        CheckMenuRadioItem(bar, kMenuEarth, kMenuUranus, kMenuEarth, MF_BYCOMMAND);
+        CheckMenuRadioItem(bar, kMenuEarth, kMenuNeptune, kMenuEarth, MF_BYCOMMAND);
         RECT r{0, 0, static_cast<LONG>(kWidth), static_cast<LONG>(kHeight)};
         AdjustWindowRect(&r, style, TRUE);
         const int w = r.right - r.left, h = r.bottom - r.top;

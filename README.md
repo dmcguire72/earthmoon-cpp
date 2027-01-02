@@ -50,6 +50,10 @@ On a low end machine (RTX 3050 6GB, Core i7-7700) at 1080p 120hz with 8K texture
   - Ten rings with globes shadow on them
   - Approximated: southern latitudes, limb darkening, ring albedo and widths
   - Not modeled: cloud motion, dust rings, moons
+- Neptune
+  - Oblate shape, Hubble OPAL clouds (2026)
+  - Approximated: unseen northern latitudes, limb darkening
+  - Not modeled: cloud motion, rings, moons
 - Mars
   - Oblate shape, MOLA relief, color scaled to the measured albedo
   - Ray-marched dust atmosphere (thinner over volcanoes, thicker in Hellas), thicker in the dusty perihelion season
@@ -76,7 +80,7 @@ earth --render day-hdr.mp4 --hdr --peak-nits 1000 --duration 15
 
 ## Controls
 
-`1` Sun, `2` Mercury, `3` Venus, `4` Earth, `5` Moon, `6` Mars, `7` Jupiter, `8` Saturn, `9` Uranus (also in the Body menu). drag to orbit, scroll to change exposure, shift+scroll to zoom.
+`1` Sun, `2` Mercury, `3` Venus, `4` Earth, `5` Moon, `6` Mars, `7` Jupiter, `8` Saturn, `9` Uranus, `0` Neptune (also in the Body menu). drag to orbit, scroll to change exposure, shift+scroll to zoom.
 
 ## Credits
 
@@ -98,6 +102,7 @@ Zooming further into Earth requires a Maptiler API key ([Terms and Conditions](h
 | **Jupiter** (`jupiter`) | Hubble [OPAL](https://archive.stsci.edu/hlsp/opal) Cycle 32 global maps (PI A. Simon; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); DOI: [10.17909/T9G593](https://doi.org/10.17909/T9G593)), combined into color and converted to PNG | [F631N, F502N, F467M](https://archive.stsci.edu/hlsp/opal/opal-jupiter-cycle-32) |
 | **Saturn** (`saturn`) | Hubble [OPAL](https://archive.stsci.edu/hlsp/opal) Cycle 32 global maps (PI A. Simon; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); DOI: [10.17909/T9G593](https://doi.org/10.17909/T9G593)), combined into color and converted to PNG | [F631N, F502N, F467M](https://archive.stsci.edu/hlsp/opal/opal-saturn-cycle-32) |
 | **Uranus** (`uranus`) | Hubble [OPAL](https://archive.stsci.edu/hlsp/opal) Cycle 33 global maps (PI A. Simon; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); DOI: [10.17909/T9G593](https://doi.org/10.17909/T9G593)), combined into color and converted to PNG | [F657N, F547M, F467M](https://archive.stsci.edu/hlsp/opal/opal-uranus-cycle-33) |
+| **Neptune** (`neptune`) | Hubble [OPAL](https://archive.stsci.edu/hlsp/opal) Cycle 33 global maps (PI A. Simon; [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); DOI: [10.17909/T9G593](https://doi.org/10.17909/T9G593)), combined into color and converted to PNG | [F657N, F547M, F467M](https://archive.stsci.edu/hlsp/opal/opal-neptune-cycle-33) |
 | **Saturn's rings** (`saturn_rings`) | NASA PDS Ring-Moon Systems Node, Cassini UVIS occultation of β Centauri, 2008 (Colwell et al. 2010) | [UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB](https://pds-rings.seti.org/holdings/volumes/COUVIS_8xxx/COUVIS_8001/data/UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB) |
 | **SPICE kernels** | NASA [NAIF](https://naif.jpl.nasa.gov/naif/data.html): DE440s, leap seconds, planetary constants, Earth and Moon orientation. Read with the [CSPICE Toolkit](https://naif.jpl.nasa.gov/naif/toolkit.html) | [generic_kernels](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/) |
 | **Milky Way** (`milkyway`) | [NASA SVS #4851](https://svs.gsfc.nasa.gov/4851/), Deep Star Maps 2020 (built with ESA/Gaia/DPAC Gaia DR2) | [milkyway_2020_8k_gal.exr](https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/milkyway_2020_8k_gal.exr) |

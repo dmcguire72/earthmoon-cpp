@@ -66,6 +66,11 @@ URANUS = ("https://archive.stsci.edu/missions/hlsp/opal/cycle33/uranus/"
           "hlsp_opal_hst_wfc3-uvis_uranus-2025a_{}_v1_globalmap.fits")
 URANUS_FILTERS = (("f657n", 0.30, 0.80), ("f547m", 0.48, 0.90), ("f467m", 0.60, 0.90))
 URANUS_MAP_MAX = 1.2
+# Hubble OPAL global map of Neptune, 2026 (CC BY 4.0)
+NEPTUNE = ("https://archive.stsci.edu/missions/hlsp/opal/cycle33/neptune/"
+           "hlsp_opal_hst_wfc3-uvis_neptune-2026a_{}_v1_globalmap.fits")
+NEPTUNE_FILTERS = (("f657n", 0.24, 0.80), ("f547m", 0.44, 0.90), ("f467m", 0.56, 0.90))
+NEPTUNE_MAP_MAX = 1.2
 RING_PROFILE = ("https://pds-rings.seti.org/holdings/volumes/COUVIS_8xxx/COUVIS_8001/data/"
                 "UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB")
 RING_INNER_KM, RING_OUTER_KM = 74500.0, 141000.0
@@ -590,7 +595,7 @@ def fetch_saturn(root: Path, cache: Path, size: str) -> None:
     print(f"writing {path.name} ...", flush=True)
     save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
 
-def uranus_channel(image: np.ndarray, albedo: float, k: float) -> np.ndarray:
+def giant_channel(image: np.ndarray, albedo: float, k: float, cut: float = 10.0) -> np.ndarray:
     rows, cols = image.shape
     if rows < cols // 2:
         pad = (cols // 2 - rows) // 2
@@ -599,10 +604,9 @@ def uranus_channel(image: np.ndarray, albedo: float, k: float) -> np.ndarray:
     out = np.where(np.isfinite(image) & (image > 0), image, np.nan)
     seen = np.nonzero(np.isfinite(out).mean(axis=1) > 0.5)[0]
     if seen.size < rows // 3:
-        raise RuntimeError("the Uranus map is mostly empty")
-
-    top, edge = seen[0], round(rows * (90 - 10) / 180)
-    step = rows // 36
+        raise RuntimeError("the ice giant map is mostly empty")
+    top, edge = seen[0], round(rows * (90 - cut) / 180)
+    step = rows // 36 
     x = np.arange(cols)
     for row in range(top, edge + 1):
         good = np.isfinite(out[row])
@@ -624,11 +628,27 @@ def fetch_uranus(root: Path, cache: Path, size: str) -> None:
     path = folder / f"{size}_uranus.png"
     if path.exists():
         return
-    channels = (uranus_channel(read_fits_image(download(URANUS.format(name), cache)), albedo, k)
+    channels = (giant_channel(read_fits_image(download(URANUS.format(name), cache)), albedo, k)
                 for name, albedo, k in URANUS_FILTERS)
     linear = np.stack([np.asarray(Image.fromarray(c).resize((2048, 1024), Image.LANCZOS))
                        for c in channels], axis=-1)
     linear = np.clip(linear / URANUS_MAP_MAX, 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
+    out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
+    print(f"writing {path.name} ...", flush=True)
+    save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
+
+def fetch_neptune(root: Path, cache: Path, size: str) -> None:
+    folder = root / size
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{size}_neptune.png"
+    if path.exists():
+        return
+    channels = (giant_channel(read_fits_image(download(NEPTUNE.format(name), cache))[::-1], albedo, k, -35.0)[::-1]
+                for name, albedo, k in NEPTUNE_FILTERS)
+    linear = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(c)).resize((2048, 1024), Image.LANCZOS))
+                       for c in channels], axis=-1)
+    linear = np.clip(linear / NEPTUNE_MAP_MAX, 0.0, 1.0)
     srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
     out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
     print(f"writing {path.name} ...", flush=True)
@@ -690,6 +710,7 @@ def main() -> None:
                 fetch_jupiter(args.out, cache, size)
                 fetch_saturn(args.out, cache, size)
                 fetch_uranus(args.out, cache, size)
+                fetch_neptune(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
 

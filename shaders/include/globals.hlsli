@@ -16,7 +16,7 @@ cbuffer C : register(b0) {
     float cameraYaw;
     float cameraPitch;
     float cameraZoom;
-    float cameraPadding;   // body index: 0 Earth, 1 Moon, 2 Sun, 3 Mercury, 4 Venus, 5 Mars, 6 Jupiter, 7 Saturn, 8 Uranus
+    float cameraPadding;   // body index: 0 Earth, 1 Moon, 2 Sun, 3 Mercury, 4 Venus, 5 Mars, 6 Jupiter, 7 Saturn, 8 Uranus, 9 Neptune
     float4 camRight, camUp, camForward, camCenter;
     float4 skyRight, skyUp, skyForward;
     float4 moonState;
