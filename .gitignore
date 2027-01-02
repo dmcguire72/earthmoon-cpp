@@ -7,3 +7,4 @@ build-web
 /assets/kernels
 /scripts/__pycache__
 *.mp4
+/build-dbg
