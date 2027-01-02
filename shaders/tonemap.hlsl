@@ -111,10 +111,10 @@ float3 sunTransmission(float3 ray, float pixelAngle) {
         float ahead = dot(centre, ray);
         if (ahead <= 0.0) return float3(1.0, 1.0, 1.0);
         float3 offset = ray * ahead - centre;
-        bool saturn = cameraPadding > 6.5;
+        bool saturn = cameraPadding > 6.5 && cameraPadding < 7.5;
         if (cameraPadding > 5.5)
             offset += sunAxis.xyz * dot(offset, sunAxis.xyz) *
-                      (1.0 / (saturn ? SATURN_POLAR : JUPITER_POLAR) - 1.0);
+                      (1.0 / (cameraPadding > 7.5 ? URANUS_POLAR : saturn ? SATURN_POLAR : JUPITER_POLAR) - 1.0);
         float miss = length(offset);
         float clear = saturate(0.5 + (miss - 1.0) / max(ahead * pixelAngle, 1e-7));
         if (saturn) {

@@ -61,6 +61,11 @@ SATURN_BASE = "https://archive.stsci.edu/missions/hlsp/opal/cycle32/saturn/"
 SATURN = SATURN_BASE + "hlsp_opal_hst_wfc3-uvis_saturn-2025a_{}_v1_globalmap.fits"
 SATURN_README = SATURN_BASE + "hlsp_opal_hst_wfc3-uvis_saturn-2025_all_v1_readme.txt"
 # Cassini UVIS stellar occultation of beta Centauri, 2008 (NASA PDS)
+# Hubble OPAL global map of Uranus, October 2025 (CC BY 4.0)
+URANUS = ("https://archive.stsci.edu/missions/hlsp/opal/cycle33/uranus/"
+          "hlsp_opal_hst_wfc3-uvis_uranus-2025a_{}_v1_globalmap.fits")
+URANUS_FILTERS = (("f657n", 0.30, 0.80), ("f547m", 0.48, 0.90), ("f467m", 0.60, 0.90))
+URANUS_MAP_MAX = 1.2
 RING_PROFILE = ("https://pds-rings.seti.org/holdings/volumes/COUVIS_8xxx/COUVIS_8001/data/"
                 "UVIS_HSP_2008_202_BETCEN_I_TAU01KM.TAB")
 RING_INNER_KM, RING_OUTER_KM = 74500.0, 141000.0
@@ -585,6 +590,50 @@ def fetch_saturn(root: Path, cache: Path, size: str) -> None:
     print(f"writing {path.name} ...", flush=True)
     save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
 
+def uranus_channel(image: np.ndarray, albedo: float, k: float) -> np.ndarray:
+    rows, cols = image.shape
+    if rows < cols // 2:
+        pad = (cols // 2 - rows) // 2
+        image = np.pad(image, ((pad, cols // 2 - rows - pad), (0, 0)))
+    rows = image.shape[0]
+    out = np.where(np.isfinite(image) & (image > 0), image, np.nan)
+    seen = np.nonzero(np.isfinite(out).mean(axis=1) > 0.5)[0]
+    if seen.size < rows // 3:
+        raise RuntimeError("the Uranus map is mostly empty")
+
+    top, edge = seen[0], round(rows * (90 - 10) / 180)
+    step = rows // 36
+    x = np.arange(cols)
+    for row in range(top, edge + 1):
+        good = np.isfinite(out[row])
+        out[row] = np.interp(x, x[good], out[row, good], period=cols)
+        zonal = np.median(out[row])
+        out[row] = zonal + (out[row] - zonal) * min((edge - row) / (4 * step), 1.0)
+    weight = np.cos((0.5 - (np.arange(top, edge + 1) + 0.5) / rows) * np.pi)
+    mean = np.average(out[top:edge + 1].mean(axis=1), weights=weight)
+    band = out[edge - step:edge + 1].mean()
+    for row in range(edge + 1, rows):
+        blend = min((row - edge) / step, 1.0)
+        out[row] = out[edge] * (1 - blend) + band * blend
+    out[:top] = out[top]
+    return (out * (albedo * (2 * k + 1) / 2 / mean)).astype(np.float32)
+
+def fetch_uranus(root: Path, cache: Path, size: str) -> None:
+    folder = root / size
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{size}_uranus.png"
+    if path.exists():
+        return
+    channels = (uranus_channel(read_fits_image(download(URANUS.format(name), cache)), albedo, k)
+                for name, albedo, k in URANUS_FILTERS)
+    linear = np.stack([np.asarray(Image.fromarray(c).resize((2048, 1024), Image.LANCZOS))
+                       for c in channels], axis=-1)
+    linear = np.clip(linear / URANUS_MAP_MAX, 0.0, 1.0)
+    srgb = np.where(linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
+    out = srgb * 255.0 + (np.random.default_rng(0).random(srgb.shape, np.float32) - 0.5)
+    print(f"writing {path.name} ...", flush=True)
+    save(Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8)), path)
+
 def milky_way_linear(cache: Path) -> np.ndarray:
     source = download(MILKY_WAY, cache)
     with OpenEXR.File(str(source)) as exr:
@@ -640,6 +689,7 @@ def main() -> None:
                 fetch_mars(args.out, cache, size)
                 fetch_jupiter(args.out, cache, size)
                 fetch_saturn(args.out, cache, size)
+                fetch_uranus(args.out, cache, size)
     except OSError as error:
         sys.exit(f"error: {error}")
 
